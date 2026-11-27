@@ -158,6 +158,56 @@ rbacHelpers:
 metrics:
   enable: true
   port: 8443
+  # Stable UUID for this AI Factory installation, emitted as the factory_id
+  # label of aif_component_deployment_info. Empty: the operator assigns an
+  # identity on first run (seeded from the release namespace's Settings object
+  # UID) and persists it across upgrades/restarts. Set it only to re-use a
+  # previously observed factory_id (restoring this installation after losing
+  # the cluster). A value different from the persisted identity is REFUSED:
+  # to re-identify deliberately, delete the persisted identity ConfigMap
+  # (aif-installation-<release-namespace> in the extension namespace) first —
+  # re-keying the metric's history should never happen silently.
+  factoryID: ""
+  # Opt-in only: the ServiceMonitor CRD (monitoring.coreos.com) must exist on
+  # the cluster. Default chart installs must not require it. When enabled, the
+  # endpoint authenticates every scrape (authn/authz on /metrics) and serves
+  # TLS; this section is about granting and verifying the SCRAPE side:
+  #   - scraperServiceAccount: grant an ALREADY-RUNNING scraper whose
+  #     ServiceAccount token is rotating/projected into its pod. The chart
+  #     renders a ClusterRoleBinding to the chart's existing metrics-reader
+  #     ClusterRole AND the endpoint's bearerTokenFile (the scraper reads its
+  #     own token from the standard projected mount on every scrape, so
+  #     rotations need no chart interaction) — no ServiceAccount, no token
+  #     Secret, no non-expiring credential is minted.
+  #   - legacyTokenAuth: explicit fallback for scrapers that cannot consume a
+  #     projected token. Mints a ServiceAccount and a long-lived
+  #     kubernetes.io/service-account-token Secret IN THE SERVICE MONITOR'S
+  #     NAMESPACE (prometheus-operator resolves endpoint credentials there),
+  #     choosing a non-expiring token — opt-in per scraper for that reason.
+  #   - tlsConfig: verified TLS needs the CA that signed the server
+  #     certificate, as a Secret (key tls.crt) IN THE SERVICE MONITOR'S
+  #     NAMESPACE. The scrape host is the Service DNS name; the server
+  #     certificate must carry that SAN (the operator's per-Pod self-signed
+  #     default does not), so provision a cert (e.g. cert-manager for
+  #     <metrics service>.<release-ns>.svc) — or accept insecureSkipVerify:
+  #     true explicitly. insecureSkipVerify is False by default and ca takes
+  #     precedence.
+  # Scrape targets are the manager pods (the metrics Service selects every
+  # replica); each replica serves the current inventory independent of leader
+  # election, so rollouts stay scrapeable.
+  serviceMonitor:
+    enabled: false
+    namespace: ""
+    labels: {}
+    interval: 60s
+    scraperServiceAccount:
+      name: ""
+      namespace: ""
+    legacyTokenAuth:
+      enable: false
+    tlsConfig:
+      insecureSkipVerify: false
+      caSecret: ""
 
 aggregation:
   # Registers the operator API with Rancher's APIService aggregation

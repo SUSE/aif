@@ -1,0 +1,268 @@
+suite: placement metric wiring — factory-id flag and the opt-in ServiceMonitor
+templates:
+  - templates/manager/manager.yaml
+  - templates/metrics/service-monitor.yaml
+chart:
+  version: 9.9.9
+  appVersion: 9.9.9
+# The chart refuses pinned versions older than its appVersion (upgrade guard,
+# see upgrade_guard_test.yaml); pin them to the suite's appVersion so the
+# release workflow's version rewrites cannot break these assertions.
+set:
+  manager.image.tag: "9.9.9"
+  aiExtension.source.helm.version: "9.9.9"
+  aiExtension.extension.version: "9.9.9"
+release:
+  name: my-release
+  namespace: aif-operator
+tests:
+  - it: passes no factory-id by default — the operator assigns and persists one
+    template: templates/manager/manager.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          value: "--factory-id"
+
+  - it: forwards metrics.factoryID as --factory-id so a restore re-uses its identity
+    template: templates/manager/manager.yaml
+    set:
+      metrics.factoryID: 6bea6408-b66a-4e5a-9c55-30e6ea897f27
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --factory-id=6bea6408-b66a-4e5a-9c55-30e6ea897f27
+
+  - it: renders no ServiceMonitor by default (the monitoring CRD is not mandatory)
+    template: templates/metrics/service-monitor.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the ServiceMonitor when explicitly enabled — nothing else by default
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - containsDocument:
+          kind: ServiceMonitor
+          apiVersion: monitoring.coreos.com/v1
+          name: aif-operator-metrics
+          namespace: aif-operator
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/name"]
+          value: aif-operator
+      - equal:
+          path: spec.endpoints[0].port
+          value: https
+      - equal:
+          path: spec.endpoints[0].scheme
+          value: https
+      - equal:
+          path: spec.endpoints[0].path
+          value: /metrics
+      # Default scrapers carry their own rotating identity; the chart mints
+      # no ServiceAccount, no token Secret, and renders no endpoint
+      # credentials unless explicitly asked.
+      - notContains:
+          path: spec.endpoints
+          content:
+            authorization:
+      - notContains:
+          path: spec.endpoints
+          content:
+            tlsConfig:
+
+  - it: the ServiceMonitor carries operator-chosen discovery labels
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.labels:
+        release: monitoring
+    asserts:
+      - equal:
+          path: metadata.labels.release
+          value: monitoring
+
+  - it: the ServiceMonitor can live in another namespace (Rancher-monitoring's)
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.namespace: cattle-monitoring-system
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: cattle-monitoring-system
+
+  - it: granting the existing scraper's SA stamps the rotating-token endpoint and binds it
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.scraperServiceAccount:
+        name: rancher-monitoring-kube-prometheus-prometheus
+        namespace: cattle-monitoring-system
+    asserts:
+      - hasDocuments:
+          count: 2
+      # Without this the binding would authorize a request never sent.
+      - equal:
+          path: spec.endpoints[0].bearerTokenFile
+          value: /var/run/secrets/kubernetes.io/serviceaccount/token
+        documentIndex: 0
+      - notContains:
+          path: spec.endpoints
+          content:
+            authorization:
+      - containsDocument:
+          kind: ClusterRoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: aif-operator-metrics-scrape-grant
+        documentIndex: 1
+      - equal:
+          path: roleRef.name
+          value: aif-operator-metrics-reader
+        documentIndex: 1
+      - equal:
+          path: subjects[0].name
+          value: rancher-monitoring-kube-prometheus-prometheus
+        documentIndex: 1
+      - equal:
+          path: subjects[0].namespace
+          value: cattle-monitoring-system
+        documentIndex: 1
+
+  - it: the rotating-token mount path follows scraperServiceAccount.bearerTokenFile
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.scraperServiceAccount:
+        name: my-prometheus
+        bearerTokenFile: /etc/prometheus/secrets/sa-token
+    asserts:
+      - equal:
+          path: spec.endpoints[0].bearerTokenFile
+          value: /etc/prometheus/secrets/sa-token
+        documentIndex: 0
+
+  - it: the grant defaults the SA namespace to the ServiceMonitor's namespace
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.scraperServiceAccount:
+        name: my-prometheus
+    asserts:
+      - equal:
+          path: subjects[0].namespace
+          value: aif-operator
+        documentIndex: 1
+
+  - it: legacy token auth mints its identity in the MONITOR's namespace (cross-ns resolves)
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.namespace: cattle-monitoring-system
+      metrics.serviceMonitor.legacyTokenAuth.enable: true
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: spec.endpoints[0].authorization.credentials.name
+          value: aif-operator-metrics-scrape-token
+        documentIndex: 0
+      - equal:
+          path: spec.endpoints[0].authorization.credentials.key
+          value: token
+        documentIndex: 0
+      - containsDocument:
+          kind: ServiceAccount
+          apiVersion: v1
+          name: aif-operator-metrics-scrape
+          namespace: cattle-monitoring-system
+        documentIndex: 1
+      - containsDocument:
+          kind: ClusterRoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: aif-operator-metrics-scrape
+        documentIndex: 2
+      - containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: aif-operator-metrics-scrape-token
+          namespace: cattle-monitoring-system
+        documentIndex: 3
+      - equal:
+          path: metadata.annotations["kubernetes.io/service-account.name"]
+          value: aif-operator-metrics-scrape
+        documentIndex: 3
+
+  - it: legacy mode stays off unless asked — no non-expiring Secret by default
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.scraperServiceAccount:
+        name: my-prometheus
+    asserts:
+      - notContains:
+          path: documentSet
+          content:
+            kind: Secret
+
+  - it: both auth modes can coexist with distinct binding names (transition period)
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.legacyTokenAuth.enable: true
+      metrics.serviceMonitor.scraperServiceAccount:
+        name: my-prometheus
+    asserts:
+      # Document order: monitor (0), grant CRB (1), legacy SA (2), legacy
+      # CRB (3), legacy token Secret (4).
+      - hasDocuments:
+          count: 5
+      - containsDocument:
+          kind: ClusterRoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: aif-operator-metrics-scrape-grant
+        documentIndex: 1
+      - containsDocument:
+          kind: ClusterRoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: aif-operator-metrics-scrape
+        documentIndex: 3
+
+  - it: the ServiceMonitor may scrape the self-signed cert insecurely (explicit ack)
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.tlsConfig.insecureSkipVerify: true
+    asserts:
+      - equal:
+          path: spec.endpoints[0].tlsConfig.insecureSkipVerify
+          value: true
+
+  - it: verified TLS points the endpoint at a CA bundle Secret and skips the insecure ack
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.namespace: cattle-monitoring-system
+      metrics.serviceMonitor.tlsConfig.caSecret: metrics-tls-ca
+    asserts:
+      - equal:
+          path: spec.endpoints[0].tlsConfig.ca.secret.name
+          value: metrics-tls-ca
+      - equal:
+          path: spec.endpoints[0].tlsConfig.ca.secret.key
+          value: tls.crt
+
+  - it: disabling metrics removes the ServiceMonitor and every grant with it
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.enable: false
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.legacyTokenAuth.enable: true
+      metrics.serviceMonitor.scraperServiceAccount:
+        name: my-prometheus
+    asserts:
+      - hasDocuments:
+          count: 0

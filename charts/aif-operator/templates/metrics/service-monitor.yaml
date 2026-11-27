@@ -1,0 +1,133 @@
+{{- if and .Values.metrics.enable .Values.metrics.serviceMonitor.enabled }}
+{{- /* Opt-in: rendered only when metrics.serviceMonitor.enabled is set, so
+      the monitoring.coreos.com CRD is never required by default installs. */
+-}}
+{{- $fullName := include "aif-operator.fullname" . }}
+{{- $monitorNs := .Values.metrics.serviceMonitor.namespace | default .Release.Namespace }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+    {{- with .Values.metrics.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  name: {{ include "aif-operator.serviceName" (dict "context" . "suffix" "metrics") }}
+  namespace: {{ $monitorNs }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "aif-operator.selectorLabels" . | nindent 6 }}
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  endpoints:
+    - port: https
+      scheme: https
+      interval: {{ .Values.metrics.serviceMonitor.interval }}
+      path: /metrics
+      {{- if .Values.metrics.serviceMonitor.legacyTokenAuth.enable }}
+      # Legacy opt-in ONLY: the kubernetes.io/service-account-token Secret is
+      # minted in the ServiceMonitor's namespace (prometheus-operator resolves
+      # endpoint credentials secrets there), so the reference below holds even
+      # when the monitor and the chart live in different namespaces. Prefer
+      # scraperServiceAccount on Kubernetes 1.24+: this creates a LONG-LIVED
+      # token.
+      authorization:
+        type: Bearer
+        credentials:
+          key: token
+          name: {{ $fullName }}-metrics-scrape-token
+      {{- else if .Values.metrics.serviceMonitor.scraperServiceAccount.name }}
+      # The rotating-token path: the scraper sends ITS OWN ServiceAccount
+      # token, read fresh from its projected mount on every scrape — so a
+      # rotation (bound token, expiry) is picked up without any chart
+      # interaction. bearerTokenFile is resolved INSIDE the Prometheus pod,
+      # hence the standard service-account mount path; the SA sending it is
+      # the one granted by the ClusterRoleBinding rendered below. Without an
+      # endpoint credential the binding would authorize a request that is
+      # never sent — which is why this mode also stamps it here.
+      bearerTokenFile: {{ .Values.metrics.serviceMonitor.scraperServiceAccount.bearerTokenFile | default "/var/run/secrets/kubernetes.io/serviceaccount/token" }}
+      {{- end }}
+      {{- if .Values.metrics.serviceMonitor.tlsConfig.caSecret }}
+      # Verified TLS. The CA Secret is resolved by prometheus-operator in the
+      # ServiceMonitor's namespace: provision it there (copy or cert-manager).
+      # The scrape host is the Service DNS name (<service>.<release-ns>.svc);
+      # the server certificate must carry that SAN — the operator's per-Pod
+      # self-signed default does not, so verified scraping requires a
+      # provisioned certificate for that DNS name.
+      tlsConfig:
+        ca:
+          secret:
+            name: {{ .Values.metrics.serviceMonitor.tlsConfig.caSecret }}
+            key: tls.crt
+      {{- else if .Values.metrics.serviceMonitor.tlsConfig.insecureSkipVerify }}
+      # Explicit insecure ack instead of a provisioned CA (see values.yaml).
+      tlsConfig:
+        insecureSkipVerify: true
+      {{- end }}
+{{- if .Values.metrics.serviceMonitor.scraperServiceAccount.name }}
+---
+# Grant for the scraper you already run: the /metrics endpoint authenticates
+# every request, and a scraper whose SA token is rotated/projected already
+# carries identity — it only lacks the grant. This binds the EXISTING
+# ClusterRole metrics-reader to the named ServiceAccount and mints nothing
+# else: no ServiceAccount, no token Secret, no non-expiring credential.
+# Its name is distinct from the legacy binding below, so both modes can
+# coexist for a transition (two scrapers with different token mechanics).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+  name: {{ $fullName }}-metrics-scrape-grant
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "aif-operator.serviceName" (dict "context" . "suffix" "metrics-reader") }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.metrics.serviceMonitor.scraperServiceAccount.name }}
+    namespace: {{ .Values.metrics.serviceMonitor.scraperServiceAccount.namespace | default $monitorNs }}
+{{- end }}
+{{- if .Values.metrics.serviceMonitor.legacyTokenAuth.enable }}
+---
+# Legacy scrape identity, IN THE MONITOR'S NAMESPACE so both the endpoint
+# credentials reference and validation resolve there. Bound to the chart's
+# existing metrics-reader ClusterRole; the token never expires while the
+# Secret exists — that is exactly why this mode is opt-in per scraper.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+  name: {{ $fullName }}-metrics-scrape
+  namespace: {{ $monitorNs }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+  name: {{ $fullName }}-metrics-scrape
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "aif-operator.serviceName" (dict "context" . "suffix" "metrics-reader") }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fullName }}-metrics-scrape
+    namespace: {{ $monitorNs }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+  name: {{ $fullName }}-metrics-scrape-token
+  namespace: {{ $monitorNs }}
+  annotations:
+    kubernetes.io/service-account.name: {{ $fullName }}-metrics-scrape
+type: kubernetes.io/service-account-token
+{{- end }}
+{{- end }}

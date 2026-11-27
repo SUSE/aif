@@ -222,6 +222,84 @@
         "port": {
           "type": "integer",
           "default": 8443
+        },
+        "factoryID": {
+          "type": "string",
+          "pattern": "^$|^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+          "default": "",
+          "description": "Stable UUID identifying this AI Factory installation in aif_component_deployment_info's factory_id label. Empty (default): the operator assigns an identity once (seeded from the release namespace's Settings object UID) and persists it across upgrades/restarts. Set it to re-use a previously observed factory_id when restoring a backed-up installation."
+        },
+        "serviceMonitor": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Create a ServiceMonitor for prometheus-operator scrapes. Requires the monitoring.coreos.com ServiceMonitor CRD on the cluster; keep false when no prometheus-operator is installed."
+            },
+            "namespace": {
+              "type": "string",
+              "default": "",
+              "description": "Namespace for the ServiceMonitor. Defaults to the release namespace."
+            },
+            "labels": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {},
+              "description": "Extra labels for the ServiceMonitor, e.g. the release discovery label of the Prometheus operator."
+            },
+            "interval": {
+              "type": "string",
+              "default": "60s"
+            },
+            "scraperServiceAccount": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "default": "",
+                  "description": "Name of the ALREADY-RUNNING scraper's ServiceAccount (e.g. Rancher monitoring's Prometheus). Renders a ClusterRoleBinding to the chart's existing metrics-reader role plus the endpoint's bearerTokenFile so the scraper sends its own rotating projected token. No ServiceAccount or token Secret is minted."
+                },
+                "namespace": {
+                  "type": "string",
+                  "default": "",
+                  "description": "Namespace of the scraper's ServiceAccount. Defaults to the ServiceMonitor's namespace."
+                },
+                "bearerTokenFile": {
+                  "type": "string",
+                  "default": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+                  "description": "Path INSIDE the Prometheus pod where the scraper's ServiceAccount token is mounted. Defaults to the standard projected service-account mount; adjust only for prometheus-operator deployments with a custom token mount."
+                }
+              }
+            },
+            "legacyTokenAuth": {
+              "type": "object",
+              "properties": {
+                "enable": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Legacy fallback: mint a ServiceAccount and a LONG-LIVED kubernetes.io/service-account-token Secret in the ServiceMonitor's namespace (so the endpoint credentials reference resolves there) and point the endpoint's bearer credentials at it. Prefer scraperServiceAccount on Kubernetes 1.24+."
+                }
+              }
+            },
+            "tlsConfig": {
+              "type": "object",
+              "properties": {
+                "insecureSkipVerify": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Skip TLS verification of the metrics server certificate (per-Pod self-signed by default)."
+                },
+                "caSecret": {
+                  "type": "string",
+                  "default": "",
+                  "description": "Name of a Secret whose tls.crt key holds the CA bundle verifying the metrics server certificate. Resolved by prometheus-operator in the SERVICE MONITOR'S namespace; provision it there. Takes precedence over insecureSkipVerify; the server certificate must carry the Service DNS name SAN."
+                }
+              }
+            }
+          }
         }
       }
     },
