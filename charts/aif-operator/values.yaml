@@ -182,8 +182,13 @@ metrics:
   #   - legacyTokenAuth: explicit fallback for scrapers that cannot consume a
   #     projected token. Mints a ServiceAccount and a long-lived
   #     kubernetes.io/service-account-token Secret IN THE SERVICE MONITOR'S
-  #     NAMESPACE (prometheus-operator resolves endpoint credentials there),
-  #     choosing a non-expiring token — opt-in per scraper for that reason.
+  #     NAMESPACE (prometheus-operator resolves endpoint credentials there).
+  #     Credential compatibility, as SHOWN LIVE on SUSEAI-1186 (nothing else
+  #     claimed): the shipped SUSE Observability otel-target-allocator
+  #     0.161.0 REFUSES the scraperServiceAccount file path outright, and
+  #     accepts THIS secret-reference shape into its config — though its
+  #     inline delivery to the scraper was not proven end-to-end there
+  #     (scrapes kept failing with 500 / invalid bearer token).
   #   - tlsConfig: verified TLS needs the CA that signed the server
   #     certificate, as a Secret (key tls.crt) IN THE SERVICE MONITOR'S
   #     NAMESPACE. The scrape host is the Service DNS name; the server
@@ -200,14 +205,36 @@ metrics:
     namespace: ""
     labels: {}
     interval: 60s
+    # Endpoint-credential modes are MUTUALLY EXCLUSIVE (the chart refuses
+    # ambiguous combinations at render): set at most ONE of
+    #   existingCredentialsSecret.name / legacyTokenAuth.enable /
+    #   scraperServiceAccount.name.
+    # BYO credential: reference an EXISTING, independently managed and
+    # renewed Secret (name/key only — the chart mints nothing); resolved by
+    # prometheus-operator in the ServiceMonitor's namespace. Pair it with a
+    # reader grant for the identity that Secret authenticates (your own, or
+    # scraperServiceAccount.name below to have this chart render the grant).
+    existingCredentialsSecret:
+      name: ""
+      key: token
     scraperServiceAccount:
       name: ""
       namespace: ""
+      bearerTokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token"
     legacyTokenAuth:
       enable: false
     tlsConfig:
       insecureSkipVerify: false
       caSecret: ""
+      # serverName the scraper verifies the certificate against (and sends as
+      # SNI). Empty: derived as <metrics Service>.<release-namespace>.svc —
+      # the SAN a Service-DNS certificate must carry. prometheus-operator-
+      # style discovery dials the endpoint POD IP (shown live, SUSEAI-1186),
+      # so a Service-DNS certificate verifies ONLY through this override; a
+      # certificate carrying the pod IP itself verifies by the dialed address
+      # and needs serverName set to the literal "none" to withhold the field
+      # (which then does not converge for pods restarting onto unlisted IPs).
+      serverName: ""
 
 aggregation:
   # Registers the operator API with Rancher's APIService aggregation

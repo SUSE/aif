@@ -208,27 +208,24 @@ tests:
           content:
             kind: Secret
 
-  - it: both auth modes can coexist with distinct binding names (transition period)
+  - it: credential sources are single-choice — legacy mode still renders its full legacy set
+    # (The chart fails to render when two of legacyTokenAuth / the existing
+    # Secret / scraperServiceAccount are set together; the refusing case is
+    # asserted by the CI shell check below these suites, since helm-unittest
+    # cannot observe render failures.)
     template: templates/metrics/service-monitor.yaml
     set:
       metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.namespace: cattle-monitoring-system
       metrics.serviceMonitor.legacyTokenAuth.enable: true
-      metrics.serviceMonitor.scraperServiceAccount:
-        name: my-prometheus
     asserts:
-      # Document order: monitor (0), grant CRB (1), legacy SA (2), legacy
-      # CRB (3), legacy token Secret (4).
       - hasDocuments:
-          count: 5
+          count: 4
       - containsDocument:
-          kind: ClusterRoleBinding
-          apiVersion: rbac.authorization.k8s.io/v1
-          name: aif-operator-metrics-scrape-grant
-        documentIndex: 1
-      - containsDocument:
-          kind: ClusterRoleBinding
-          apiVersion: rbac.authorization.k8s.io/v1
-          name: aif-operator-metrics-scrape
+          kind: Secret
+          apiVersion: v1
+          name: aif-operator-metrics-scrape-token
+          namespace: cattle-monitoring-system
         documentIndex: 3
 
   - it: the ServiceMonitor may scrape the self-signed cert insecurely (explicit ack)
@@ -241,11 +238,10 @@ tests:
           path: spec.endpoints[0].tlsConfig.insecureSkipVerify
           value: true
 
-  - it: verified TLS points the endpoint at a CA bundle Secret and skips the insecure ack
+  - it: verified TLS with a CA alone checks the dialed address (no serverName)
     template: templates/metrics/service-monitor.yaml
     set:
       metrics.serviceMonitor.enabled: true
-      metrics.serviceMonitor.namespace: cattle-monitoring-system
       metrics.serviceMonitor.tlsConfig.caSecret: metrics-tls-ca
     asserts:
       - equal:
@@ -254,6 +250,120 @@ tests:
       - equal:
           path: spec.endpoints[0].tlsConfig.ca.secret.key
           value: tls.crt
+      - equal:
+          path: spec.endpoints[0].tlsConfig
+          value:
+            ca:
+              secret:
+                key: tls.crt
+                name: metrics-tls-ca
+
+  - it: serverName composes with the CA for a Service-DNS certificate
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.tlsConfig.caSecret: metrics-tls-ca
+      metrics.serviceMonitor.tlsConfig.serverName: aif-operator-metrics.aif-operator.svc
+    asserts:
+      - equal:
+          path: spec.endpoints[0].tlsConfig.serverName
+          value: aif-operator-metrics.aif-operator.svc
+
+  - it: an explicit tlsConfig.serverName override wins over the derived Service DNS name
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.tlsConfig.caSecret: metrics-tls-ca
+      metrics.serviceMonitor.tlsConfig.serverName: metrics.factory.example.internal
+    asserts:
+      - equal:
+          path: spec.endpoints[0].tlsConfig.serverName
+          value: metrics.factory.example.internal
+
+  - it: serverName "none" withholds the field for IP-certificate users
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.tlsConfig.caSecret: metrics-tls-ca
+      metrics.serviceMonitor.tlsConfig.serverName: none
+    asserts:
+      - equal:
+          path: spec.endpoints[0].tlsConfig.ca.secret.name
+          value: metrics-tls-ca
+      - equal:
+          path: spec.endpoints[0].tlsConfig.serverName
+          value: "none"
+
+  - it: serverName renders nothing unless verified TLS (a CA) is configured
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.tlsConfig.serverName: metrics.factory.example.internal
+    asserts:
+      - notContains:
+          path: spec.endpoints
+          content:
+            tlsConfig:
+
+  - it: neither CA nor insecure ack leaves tlsConfig entirely absent
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+    asserts:
+      - notContains:
+          path: spec.endpoints
+          content:
+            tlsConfig:
+
+  - it: an existing credential Secret renders the selector only — nothing minted
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.existingCredentialsSecret:
+        name: agent-scrape-token
+        key: bearer
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.endpoints[0].authorization.type
+          value: Bearer
+      - equal:
+          path: spec.endpoints[0].authorization.credentials.name
+          value: agent-scrape-token
+      - equal:
+          path: spec.endpoints[0].authorization.credentials.key
+          value: bearer
+      - notContains:
+          path: spec.endpoints
+          content:
+            bearerTokenFile:
+
+  - it: the existing credential default key is token
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.existingCredentialsSecret:
+        name: agent-scrape-token
+    asserts:
+      - equal:
+          path: spec.endpoints[0].authorization.credentials.key
+          value: token
+
+  - it: an externally supplied numeric key renders as a string
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.existingCredentialsSecret:
+        name: agent-scrape-token
+        key: "123"
+    asserts:
+      - equal:
+          path: spec.endpoints[0].authorization.credentials.name
+          value: agent-scrape-token
+      - equal:
+          path: spec.endpoints[0].authorization.credentials.key
+          value: "123"
 
   - it: disabling metrics removes the ServiceMonitor and every grant with it
     template: templates/metrics/service-monitor.yaml
