@@ -24,6 +24,7 @@ import (
 
 	aiplatformv1alpha1 "github.com/SUSE/aif-operator/api/v1alpha1"
 	"github.com/SUSE/aif-operator/internal/blueprintdeps"
+	"github.com/SUSE/aif-operator/internal/builtinchart"
 	"github.com/SUSE/aif-operator/internal/catalog"
 	"github.com/SUSE/aif-operator/internal/credentials"
 	"sigs.k8s.io/yaml"
@@ -57,7 +58,11 @@ func TestBundledBlueprintChartReposAreSettingsManaged(t *testing.T) {
 		Kind string `json:"kind"`
 		Spec struct {
 			Components []struct {
-				ChartRepo string `json:"chartRepo"`
+				ChartRepo    string         `json:"chartRepo"`
+				ChartName    string         `json:"chartName"`
+				ChartVersion string         `json:"chartVersion"`
+				Values       map[string]any `json:"values"`
+				ValuesFrom   []any          `json:"valuesFrom"`
 			} `json:"components"`
 		} `json:"spec"`
 	}
@@ -82,6 +87,16 @@ func TestBundledBlueprintChartReposAreSettingsManaged(t *testing.T) {
 			continue
 		}
 		for i, component := range bp.Spec.Components {
+			// The operator's own charts need no ClusterRepo, but must exist in it.
+			if builtinchart.IsRepo(component.ChartRepo) {
+				if err := builtinchart.Validate(component.ChartName, component.ChartVersion); err != nil {
+					t.Errorf("%s component %d: %v", filepath.Base(path), i, err)
+				}
+				if err := builtinchart.CheckNoValues(component.ChartName, len(component.Values) > 0, len(component.ValuesFrom) > 0); err != nil {
+					t.Errorf("%s component %d: %v", filepath.Base(path), i, err)
+				}
+				continue
+			}
 			if !managed[component.ChartRepo] {
 				t.Errorf("%s component %d references unmanaged chartRepo %q", filepath.Base(path), i, component.ChartRepo)
 			}

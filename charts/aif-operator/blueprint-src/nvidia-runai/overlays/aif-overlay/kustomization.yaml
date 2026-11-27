@@ -24,22 +24,3 @@ patches:
         name: clusters.run.ai
         annotations:
           helm.sh/resource-policy: keep
-  # The carrier chart's own workload must not run; names follow releaseName runai-setup.
-  - target:
-      kind: Deployment
-      name: runai-setup-prometheus-statsd-exporter
-    patch: |-
-      $patch: delete
-      apiVersion: apps/v1
-      kind: Deployment
-      metadata:
-        name: runai-setup-prometheus-statsd-exporter
-  - target:
-      kind: Service
-      name: runai-setup-prometheus-statsd-exporter
-    patch: |-
-      $patch: delete
-      apiVersion: v1
-      kind: Service
-      metadata:
-        name: runai-setup-prometheus-statsd-exporter

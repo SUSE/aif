@@ -513,6 +513,33 @@ The chart ships a curated set of `Blueprint` CRs as plain YAML data files. A sin
          chartVersion: 1.0.0
    ```
 
+### Components that only carry resources
+
+A component is a Helm chart, but some Blueprints need resources to exist before their charts install (a CA, a Namespace, a CRD, a preflight check) and no chart provides them. For those, use the operator's built-in chart: `chartRepo: aif-builtin`, `chartName: aif-overlay`, `chartVersion: 1.0.0`. It renders nothing, is generated inside the operator (nothing to publish, pull or mirror, no credentials needed), and the component is its Kustomize overlay:
+
+```yaml
+components:
+  - chartRepo: aif-builtin
+    chartName: aif-overlay
+    chartVersion: 1.0.0
+    targetNamespace: my-app
+    releaseName: my-app-setup
+    dependsOn: [cert-manager]
+    kustomize:
+      dir: overlay
+      files:
+        overlay/kustomization.yaml: |
+          resources: [namespace.yaml, ca.yaml]
+        # ...
+```
+
+- `aif-builtin` is reserved (a custom repository can't use the name) and is not a ClusterRepo. The chart's content is fixed per version, so a Blueprint pins what it renders. The operator API rejects a chart or version it doesn't have when a Blueprint is saved; a Blueprint applied another way (Helm, git) is checked when the component renders.
+- The chart has no templates, so it takes no Helm values: the API rejects `values` and `valuesFrom` on the component, and install-time values for it, and the component fails to render if they are present anyway.
+- `chartName` is the component's key in `dependsOn`, so a Blueprint can have **one** `aif-overlay` component.
+- Resources are in the component's Helm release. Annotate a Namespace or CRD that must outlive it with `helm.sh/resource-policy: keep`.
+- Every embedded overlay counts against the same 1 MiB stored-size limit as any other overlay.
+- Keep resources that a chart's own hooks or pods need before they run in this component, and make that chart's component `dependsOn` it. The Run:ai Blueprint (`blueprint-src/nvidia-runai`) is the worked example.
+
 ### Validating
 
 Run both checks from the repository root before committing. They are offline (`helm` + `yq` only — no cluster needed):

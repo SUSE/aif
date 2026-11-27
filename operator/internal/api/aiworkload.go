@@ -31,6 +31,7 @@ import (
 	"github.com/SUSE/aif-operator/internal/autovalues"
 	"github.com/SUSE/aif-operator/internal/blueprintdeps"
 	"github.com/SUSE/aif-operator/internal/blueprintpolicy"
+	"github.com/SUSE/aif-operator/internal/builtinchart"
 	"github.com/SUSE/aif-operator/internal/kustomizeoverlay"
 	"github.com/SUSE/aif-operator/internal/naming"
 	corev1 "k8s.io/api/core/v1"
@@ -113,9 +114,18 @@ func (h *AIWorkloadHandler) validateBlueprintComponentValues(ctx context.Context
 // Whether a gitRef repo exists and holds the overlay is left to the controller:
 // that can change after submit.
 func validateInstallOverrides(components []aiplatformv1alpha1.BlueprintComponent, overrides []aiplatformv1alpha1.ComponentValueOverride, known map[string]bool) error {
+	builtin := map[string]bool{}
+	for _, c := range components {
+		builtin[c.ChartName] = builtinchart.IsRepo(c.ChartRepo)
+	}
 	for _, ov := range overrides {
 		if err := kustomizeoverlay.Validate(ov.Kustomize); err != nil {
 			return fmt.Errorf("%w: componentValues[%s].kustomize: %v", ErrInvalidInput, ov.ComponentName, err)
+		}
+		if builtin[ov.ComponentName] {
+			if err := builtinchart.CheckNoValues(ov.ComponentName, hasJSONValues(ov.Values), false); err != nil {
+				return fmt.Errorf("%w: componentValues[%s].values: %v", ErrInvalidInput, ov.ComponentName, err)
+			}
 		}
 		if ov.DependsOn == nil {
 			continue

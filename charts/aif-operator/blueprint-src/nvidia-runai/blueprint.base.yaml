@@ -29,12 +29,13 @@ spec:
     - gpu-operator (namespace gpu-operator): NVIDIA GPU Operator, set up for RKE2's
       containerd. Untick if your cluster already has the GPU Operator. Installing a
       second copy will conflict.
-    - prometheus-statsd-exporter (release runai-setup, namespace runai-backend):
+    - aif-overlay (release runai-setup, namespace runai-backend):
       REQUIRED, do not untick. It creates the Run:ai CA and certificate issuer, the
       runai namespace and the Run:ai Cluster CRD (clusters.run.ai, needed before
       runai-cluster installs), and runs the preflight checks (CPU, memory, node storage, default
       StorageClass, cert-manager and Prometheus Operator CRDs, IngressClass, GPUs). The
-      chart is only a carrier; no StatsD exporter runs. Results are in the
+      chart is built into the AI Factory operator and renders nothing: this component is
+      only its overlay. Results are in the
       runai-backend/runai-preflight-result ConfigMap. Without this component the
       control plane waits forever for its CA.
     - control-plane (namespace runai-backend): the Run:ai control plane, plus the
@@ -49,14 +50,14 @@ spec:
     (ephemeral-storage capacity; 95% passes, for filesystem overhead), and at least one
     NVIDIA GPU node. RKE2 is supported. Install on one target cluster only.
 
-    If preflight fails, the install waits at prometheus-statsd-exporter. The findings are
+    If preflight fails, the install waits at aif-overlay. The findings are
     in the readiness event of pod runai-preflight (kubectl -n runai-backend describe pod
     -l app.kubernetes.io/name=runai-preflight) and in:
     kubectl -n runai-backend get cm runai-preflight-result -o jsonpath='{.data.findings}'
     The thresholds are env vars of Deployment runai-preflight: PREFLIGHT_MIN_CORES (20),
     PREFLIGHT_MIN_MEMORY_GB (32) and PREFLIGHT_MIN_STORAGE_GB (160). Administrators can
     lower one at install time: in the install wizard, Configuration, component
-    prometheus-statsd-exporter, Advanced, Kustomize overlay, use this kustomization.yaml
+    aif-overlay, Advanced, Kustomize overlay, use this kustomization.yaml
     (here 16 cores):
       patches:
         - target: {kind: Deployment, name: runai-preflight}
@@ -132,7 +133,7 @@ spec:
       on runai-cluster, global.image.registry and thirdPartyImages.*; on the
       prerequisites, each chart's own image values.
     - Registrar and preflight images (registry.suse.com/bci/python:3.12), through an
-      install-time Kustomize overlay on the control-plane or prometheus-statsd-exporter
+      install-time Kustomize overlay on the control-plane or aif-overlay
       component (Advanced tab) with an images: entry, for example:
       images: [{name: registry.suse.com/bci/python, newName: <registry>/bci/python, newTag: "3.12"}]
     {{imagesNote}}
@@ -175,10 +176,11 @@ spec:
     {{gpuOperatorComment}}
     chartVersion: v26.3.3
     targetNamespace: gpu-operator
-  # Setup and preflight. The chart is only a carrier for the overlay, which
-  # holds the CA chain, the runai Namespace and the preflight Deployment.
-  - chartName: prometheus-statsd-exporter
-    chartRepo: application-collection
+  # Setup and preflight. aif-overlay is a chart built into the operator that renders
+  # nothing; the overlay holds the CA chain, the runai Namespace, the clusters.run.ai
+  # CRD and the preflight Deployment.
+  - chartName: aif-overlay
+    chartRepo: aif-builtin
     chartVersion: 1.0.0
     targetNamespace: runai-backend
     releaseName: runai-setup
@@ -191,7 +193,7 @@ spec:
     chartVersion: {{runaiVersion}}
     targetNamespace: runai-backend
     dependsOn:
-    - prometheus-statsd-exporter
+    - aif-overlay
   - chartName: runai-cluster
     chartRepo: {{runaiRepo}}
     chartVersion: {{runaiVersion}}

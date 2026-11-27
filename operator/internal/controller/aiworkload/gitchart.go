@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	aiplatformv1alpha1 "github.com/SUSE/aif-operator/api/v1alpha1"
+	"github.com/SUSE/aif-operator/internal/builtinchart"
 	"github.com/SUSE/aif-operator/internal/infra/rancher"
 )
 
@@ -197,8 +198,13 @@ func labelOwner(b *unstructured.Unstructured, w *aiplatformv1alpha1.AIWorkload) 
 // chartTooLarge builds the terminal errChartTooLarge for a chart that cannot be
 // embedded. A component embedded only because it has a Kustomize overlay (an
 // http/oci chart that would otherwise deploy as a HelmOp) is told so, since
-// removing the overlay is its way out; otherwise the given advice applies.
+// removing the overlay is its way out; a built-in chart is its overlay, so it is
+// told to shrink it; otherwise the given advice applies.
 func chartTooLarge(c aiplatformv1alpha1.BlueprintComponent, overlayOnly bool, detail, advice string) error {
+	if builtinchart.IsRepo(c.ChartRepo) {
+		return fmt.Errorf("%w: component %q: %s; the built-in chart adds nothing, so shrink its Kustomize overlay or move some of its resources to another component",
+			errChartTooLarge, c.ChartName, detail)
+	}
 	if overlayOnly {
 		return fmt.Errorf("%w: chart %q cannot be embedded: %s; it is embedded only because this component has a Kustomize overlay, remove the overlay to deploy the chart normally",
 			errChartTooLarge, c.ChartName, detail)
@@ -478,6 +484,13 @@ func (r *AIWorkloadReconciler) planEmbedded(ctx context.Context, w *aiplatformv1
 	if err != nil {
 		return nil, fmt.Errorf("resolve component values for %s: %w", c.ChartName, err)
 	}
+	if repoInfo.Kind == repoKindBuiltin {
+		// Also checked when a Blueprint or workload is saved; Blueprints applied by Helm
+		// or git, and workloads written directly, only meet this check.
+		if err := builtinchart.CheckNoValues(c.ChartName, len(vals) > 0, len(c.ValuesFrom) > 0); err != nil {
+			return nil, err
+		}
+	}
 	ns := componentNamespace(w, c)
 	if err := r.injectComponentPullSecrets(ctx, w, c, repoInfo, ns, vals); err != nil {
 		return nil, fmt.Errorf("inject secrets for %s: %w", c.ChartName, err)
@@ -490,9 +503,15 @@ func (r *AIWorkloadReconciler) planEmbedded(ctx context.Context, w *aiplatformv1
 	}
 	epoch := r.retryEpochValue(w)
 	// A git-backed repo tracks a branch, so its indexed commit pins the archive;
-	// an http/oci chart version is immutable, so the repo URL identifies the source.
-	sourceRevision := repoInfo.Commit
-	if repoInfo.Kind != repoKindGit {
+	// an http/oci chart version is immutable, so the repo URL identifies the source;
+	// a built-in chart's content is fixed per name and version.
+	var sourceRevision string
+	switch repoInfo.Kind {
+	case repoKindGit:
+		sourceRevision = repoInfo.Commit
+	case repoKindBuiltin:
+		sourceRevision = builtinchart.Revision(c.ChartName, c.ChartVersion)
+	default:
 		sourceRevision = repoInfo.URL
 	}
 	localTargets, downstreamTargets := splitWorkloadTargets(w)
