@@ -568,6 +568,7 @@ suseai:
       autoIngressClassHint: 'Automatic: the target cluster''s default ingress class — set {path} to choose one.'
       lockedValues: "These values were set at install and are locked. Leave them unchanged in the values below; saving a different value is rejected."
       advancedReadOnly: Only users who can update Blueprints can change the deploy order or Kustomize overlays. The current settings are shown.
+      builtinChartNoValues: This component uses the built-in {chart} chart, which renders nothing and takes no Helm values. Configure it with a Kustomize overlay below.
     errors:
       allComponentsDisabled: At least one component must remain enabled.
       valuesFromNameRequired: '{component}: values source {row} needs a name.'

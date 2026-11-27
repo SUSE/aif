@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	aiplatformv1alpha1 "github.com/SUSE/aif-operator/api/v1alpha1"
+	"github.com/SUSE/aif-operator/internal/builtinchart"
 	"github.com/SUSE/aif-operator/internal/catalog"
 	"github.com/SUSE/aif-operator/internal/credentials"
 )
@@ -61,6 +62,7 @@ func TestIsReservedRepoName(t *testing.T) {
 		credentials.ClusterRepoSUSERegistry,
 		credentials.ClusterRepoNvidia,
 		credentials.ClusterRepoNvidiaBlueprint,
+		builtinchart.Repo,
 		"rancher-charts",
 		"rancher-partner-charts",
 		"rancher-rke2-charts",
@@ -117,6 +119,7 @@ func TestValidateCustomRepos(t *testing.T) {
 		{"git http with basic auth", []aiplatformv1alpha1.CustomRepoSpec{{Name: "a", Type: "git", GitRepo: "http://x/repo.git", GitBranch: "main", UserSecretRef: &aiplatformv1alpha1.SecretKeyRef{Name: "s", Key: "u"}, TokenSecretRef: &aiplatformv1alpha1.SecretKeyRef{Name: "s", Key: "t"}}}, true},
 		{"unknown type", []aiplatformv1alpha1.CustomRepoSpec{{Name: "a", Type: "svn", URL: "https://x"}}, true},
 		{"reserved rancher name", []aiplatformv1alpha1.CustomRepoSpec{{Name: "rancher-charts", Type: repoTypeHelm, URL: placeholderURL}}, true},
+		{"reserved built-in chart repo", []aiplatformv1alpha1.CustomRepoSpec{{Name: builtinchart.Repo, Type: repoTypeHelm, URL: placeholderURL}}, true},
 		{"name at the 63-char limit", []aiplatformv1alpha1.CustomRepoSpec{{Name: strings.Repeat("a", 63), Type: repoTypeHelm, URL: placeholderURL}}, false},
 		{"name too long", []aiplatformv1alpha1.CustomRepoSpec{{Name: strings.Repeat("a", 64), Type: repoTypeHelm, URL: placeholderURL}}, true},
 	}

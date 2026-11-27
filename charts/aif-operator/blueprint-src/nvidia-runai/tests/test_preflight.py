@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "overlays", "prometheus-statsd-exporter"))
+sys.path.insert(0, os.path.join(HERE, "..", "overlays", "aif-overlay"))
 
 import preflight  # noqa: E402
 
@@ -128,7 +128,7 @@ class PreflightTest(unittest.TestCase):
                                       "across Ready, schedulable nodes; found 40 GB." + STORAGE_HINT)])
 
     def test_yaml_env_matches_defaults(self):
-        with open(os.path.join(HERE, "..", "overlays", "prometheus-statsd-exporter", "preflight.yaml")) as f:
+        with open(os.path.join(HERE, "..", "overlays", "aif-overlay", "preflight.yaml")) as f:
             text = f.read()
         defaults = preflight.Config.from_env({})
         for name, value in (("PREFLIGHT_MIN_CORES", defaults.min_cores), ("PREFLIGHT_MIN_MEMORY_GB", defaults.min_memory_gb),

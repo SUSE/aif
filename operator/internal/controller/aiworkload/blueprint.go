@@ -47,6 +47,7 @@ import (
 	"github.com/SUSE/aif-operator/internal/autovalues"
 	"github.com/SUSE/aif-operator/internal/blueprintdeps"
 	"github.com/SUSE/aif-operator/internal/blueprintpolicy"
+	"github.com/SUSE/aif-operator/internal/builtinchart"
 	"github.com/SUSE/aif-operator/internal/cluster"
 	"github.com/SUSE/aif-operator/internal/credentials"
 	igit "github.com/SUSE/aif-operator/internal/git"
@@ -65,6 +66,8 @@ const (
 	repoKindHTTP repoKind = "http"
 	repoKindOCI  repoKind = "oci"
 	repoKindGit  repoKind = "git"
+	// repoKindBuiltin is the operator's own charts (internal/builtinchart): no ClusterRepo behind it.
+	repoKindBuiltin repoKind = "builtin"
 )
 
 type clusterRepoInfo struct {
@@ -1699,6 +1702,9 @@ func worstClusterPhase(a, b aiplatformv1alpha1.AIWorkloadClusterPhase) aiplatfor
 // resolveClusterRepo looks up a Rancher ClusterRepo by name and returns its URL and
 // optional clientSecret name (stored in cattle-system by Rancher's catalog system).
 func (r *AIWorkloadReconciler) resolveClusterRepo(ctx context.Context, repoName string) (clusterRepoInfo, error) {
+	if builtinchart.IsRepo(repoName) {
+		return clusterRepoInfo{Name: repoName, Kind: repoKindBuiltin}, nil
+	}
 	cr := &unstructured.Unstructured{}
 	cr.SetGroupVersionKind(clusterRepoGVK)
 	if err := r.Get(ctx, types.NamespacedName{Name: repoName}, cr); err != nil {

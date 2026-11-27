@@ -9,6 +9,8 @@ import KustomizeOverlayEditor from '../wizard/KustomizeOverlayEditor.vue';
 import ValuesFromEditor from '../wizard/ValuesFromEditor.vue';
 import type { BlueprintComponent } from '../../../types/blueprint-types';
 import type { ComponentValueOverride } from '../../../types/aiworkload-types';
+import { newTestStore, storePlugin } from './wizard-mount';
+import type { TestStore } from './wizard-mount';
 
 vi.mock('@shell/components/YamlEditor', async(importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -33,14 +35,15 @@ function component(chartName: string, extra: Partial<BlueprintComponent> = {}): 
   };
 }
 
-async function mountStep(components: BlueprintComponent[], existingValues: ComponentValueOverride[] = [], props: Record<string, any> = {}) {
-  const store = { dispatch: vi.fn(async() => ({})), getters: {} };
+// setupStore: also expose the store where the component can read it during setup (see storePlugin).
+async function mountStep(components: BlueprintComponent[], existingValues: ComponentValueOverride[] = [], props: Record<string, any> = {}, setupStore?: TestStore) {
+  const store = setupStore || newTestStore();
   const wrapper = mount(BlueprintCustomizeStep, {
     props:  { components, existingValues, ...props },
     global: {
       mocks:      { $store: store },
       // Rancher's global t(); a globalProperty, so the component's own t still wins.
-      plugins:    [{
+      plugins:    [...(setupStore ? [storePlugin(setupStore)] : []), {
         install: (app) => {
           // The shell also types an options-object overload, which these components never use.
           app.config.globalProperties.t = ((key: string, params?: any) => {
@@ -357,5 +360,40 @@ describe('BlueprintCustomizeStep existing releases', () => {
     const wrapper = await mountStep([component('cert-manager')], [], { ...props, mode: 'manage', status: {} });
 
     expect(warning(wrapper)).toBeUndefined();
+  });
+});
+
+describe('BlueprintCustomizeStep built-in chart component', () => {
+  const builtin = () => component('aif-overlay', { chartRepo: 'aif-builtin' });
+  const dispatched = (store: TestStore) => store.dispatch.mock.calls.map((c) => c[0]);
+
+  it('has no Values tab, opens on Advanced and says why', async() => {
+    const wrapper = await mountStep([builtin()], [], { advancedEditable: true });
+    const info = wrapper.findAllComponents(Banner).find((b) => b.props('color') === 'info' && b.text().includes('built-in aif-overlay chart'));
+
+    expect(wrapper.find('[data-tab="values"]').exists()).toBe(false);
+    expect(wrapper.find('[data-tab="advanced"]').exists()).toBe(true);
+    expect(wrapper.findComponent({ name: 'ValuesStepStub' }).exists()).toBe(false);
+    expect(info?.text()).toContain('renders nothing and takes no Helm values');
+    expect(wrapper.findComponent({ name: 'TabbedStub' }).attributes('default-tab')).toBe('advanced');
+  });
+
+  it('does not look the chart up in the catalog, while an ordinary chart is looked up', async() => {
+    const ordinary = newTestStore();
+    await mountStep([component('a')], [], {}, ordinary);
+    // Proves the store reaches the component, so the absence below means something.
+    expect(dispatched(ordinary)).toContain('catalog/getVersionInfo');
+
+    const store = newTestStore();
+    await mountStep([builtin()], [], {}, store);
+    expect(dispatched(store)).toEqual([]);
+  });
+
+  it('leaves an ordinary chart with its Values tab and no built-in note', async() => {
+    const wrapper = await mountStep([component('a')]);
+
+    expect(wrapper.find('[data-tab="values"]').exists()).toBe(true);
+    expect(wrapper.findComponent({ name: 'TabbedStub' }).attributes('default-tab')).toBe('values');
+    expect(wrapper.text()).not.toContain('built-in');
   });
 });

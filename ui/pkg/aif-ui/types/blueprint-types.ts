@@ -85,6 +85,11 @@ export const BLUEPRINT_SOURCE_BUNDLED = 'bundled';
 // the operator's isManagedBlueprint check (blueprint.go).
 export const FLEET_BUNDLE_NAME_LABEL = 'fleet.cattle.io/bundle-name';
 
+// Reserved chartRepo of the charts built into the operator (internal/builtinchart): not a
+// ClusterRepo, so there is no catalog entry to read, and the chart renders nothing, so it
+// takes no Helm values. A component of it is only its Kustomize overlay.
+export const BUILTIN_CHART_REPO = 'aif-builtin';
+
 export const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[a-zA-Z0-9.-]+)?(\+[a-zA-Z0-9.-]+)?$/;
 
 // Kubernetes DNS-1123 label: lowercase alphanumeric and '-', must start and end

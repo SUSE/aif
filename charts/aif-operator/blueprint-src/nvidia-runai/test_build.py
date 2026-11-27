@@ -16,7 +16,7 @@ OUTPUT = os.path.join(BLUEPRINTS, "nvidia-runai-1.0.0.yaml")
 DIST = os.path.join(HERE, "dist")
 OSS_FILE = "nvidia-runai-oss-1.0.0.yaml"
 OSS_REPO_URL = "https://helm.ngc.nvidia.com/nvidia/runai-oss"
-CARRIER = "prometheus-statsd-exporter"
+CARRIER = "aif-overlay"
 PREREQS = ["local-path-provisioner", "cert-manager", "prometheus-operator", "gpu-operator"]
 RUNAI = ["control-plane", "runai-cluster"]
 
@@ -214,6 +214,15 @@ class OutputTest(unittest.TestCase):
         self.assertEqual([c["chartName"] for c in components], PREREQS + [CARRIER] + RUNAI)
         deps = {c["chartName"]: sorted(c.get("dependsOn", [])) for c in components}
         self.assertEqual(deps, expected)
+
+    def test_carrier_is_the_operators_builtin_chart(self):
+        carrier = component(load_output(), CARRIER)
+        self.assertEqual((carrier["chartRepo"], carrier["chartVersion"]), ("aif-builtin", "1.0.0"))
+        self.assertNotIn("values", carrier)
+        self.assertEqual(carrier["releaseName"], "runai-setup")
+        self.assertEqual(carrier["kustomize"]["dir"], "overlay")
+        text = open(OUTPUT).read()
+        self.assertNotIn("statsd", text.lower())
 
     def test_gpu_operator_in_runai_supported_range(self):
         c = component(load_output(), "gpu-operator")
