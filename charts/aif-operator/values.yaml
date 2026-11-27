@@ -168,72 +168,41 @@ metrics:
   # (aif-installation-<release-namespace> in the extension namespace) first —
   # re-keying the metric's history should never happen silently.
   factoryID: ""
-  # Opt-in only: the ServiceMonitor CRD (monitoring.coreos.com) must exist on
-  # the cluster. Default chart installs must not require it. When enabled, the
-  # endpoint authenticates every scrape (authn/authz on /metrics) and serves
-  # TLS; this section is about granting and verifying the SCRAPE side:
-  #   - scraperServiceAccount: grant an ALREADY-RUNNING scraper whose
-  #     ServiceAccount token is rotating/projected into its pod. The chart
-  #     renders a ClusterRoleBinding to the chart's existing metrics-reader
-  #     ClusterRole AND the endpoint's bearerTokenFile (the scraper reads its
-  #     own token from the standard projected mount on every scrape, so
-  #     rotations need no chart interaction) — no ServiceAccount, no token
-  #     Secret, no non-expiring credential is minted.
-  #   - legacyTokenAuth: explicit fallback for scrapers that cannot consume a
-  #     projected token. Mints a ServiceAccount and a long-lived
-  #     kubernetes.io/service-account-token Secret IN THE SERVICE MONITOR'S
-  #     NAMESPACE (prometheus-operator resolves endpoint credentials there).
-  #     Credential compatibility, as SHOWN LIVE on SUSEAI-1186 (nothing else
-  #     claimed): the shipped SUSE Observability otel-target-allocator
-  #     0.161.0 REFUSES the scraperServiceAccount file path outright, and
-  #     accepts THIS secret-reference shape into its config — though its
-  #     inline delivery to the scraper was not proven end-to-end there
-  #     (scrapes kept failing with 500 / invalid bearer token).
-  #   - tlsConfig: verified TLS needs the CA that signed the server
-  #     certificate, as a Secret (key tls.crt) IN THE SERVICE MONITOR'S
-  #     NAMESPACE. The scrape host is the Service DNS name; the server
-  #     certificate must carry that SAN (the operator's per-Pod self-signed
-  #     default does not), so provision a cert (e.g. cert-manager for
-  #     <metrics service>.<release-ns>.svc) — or accept insecureSkipVerify:
-  #     true explicitly. insecureSkipVerify is False by default and ca takes
-  #     precedence.
-  # Scrape targets are the manager pods (the metrics Service selects every
-  # replica); each replica serves the current inventory independent of leader
-  # election, so rollouts stay scrapeable.
+  # Enable on clusters with the ServiceMonitor CRD and a compatible scraper.
+  # The metrics endpoint requires HTTPS and permission to read /metrics.
   serviceMonitor:
     enabled: false
     namespace: ""
+    # Match the scraper's selector. The SUSE Observability Agent defaults to
+    # observability.suse.com/agent: scrape.
     labels: {}
     interval: 60s
-    # Endpoint-credential modes are MUTUALLY EXCLUSIVE (the chart refuses
-    # ambiguous combinations at render): set at most ONE of
-    #   existingCredentialsSecret.name / legacyTokenAuth.enable /
-    #   scraperServiceAccount.name.
-    # BYO credential: reference an EXISTING, independently managed and
-    # renewed Secret (name/key only — the chart mints nothing); resolved by
-    # prometheus-operator in the ServiceMonitor's namespace. Pair it with a
-    # reader grant for the identity that Secret authenticates (your own, or
-    # scraperServiceAccount.name below to have this chart render the grant).
+    # Reference a bearer token managed in the ServiceMonitor namespace.
+    # For the SUSE Observability Agent, configure Secret access and mTLS
+    # between its Target Allocator and scraper as described in Step 3 of
+    # https://documentation.suse.com/en-us/cloudnative/suse-observability/latest/en/use/metrics/k8s-otel-prometheus-scraping.html
     existingCredentialsSecret:
       name: ""
       key: token
     scraperServiceAccount:
+      # Optionally grant this existing ServiceAccount the metrics-reader role.
+      # Without a Secret selected, the monitor also refers to its mounted token
+      # by file path. This requires a scraper that accepts file references.
       name: ""
       namespace: ""
       bearerTokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token"
     legacyTokenAuth:
+      # Create a dedicated ServiceAccount and long-lived token in the monitor
+      # namespace. Use either this option or existingCredentialsSecret.
       enable: false
     tlsConfig:
       insecureSkipVerify: false
+      # Secret in the monitor namespace with the trusted CA bundle in tls.crt.
+      # Selecting a CA takes precedence over insecureSkipVerify.
       caSecret: ""
-      # serverName the scraper verifies the certificate against (and sends as
-      # SNI). Empty: derived as <metrics Service>.<release-namespace>.svc —
-      # the SAN a Service-DNS certificate must carry. prometheus-operator-
-      # style discovery dials the endpoint POD IP (shown live, SUSEAI-1186),
-      # so a Service-DNS certificate verifies ONLY through this override; a
-      # certificate carrying the pod IP itself verifies by the dialed address
-      # and needs serverName set to the literal "none" to withhold the field
-      # (which then does not converge for pods restarting onto unlisted IPs).
+      # With caSecret, set this to a DNS name on the serving certificate,
+      # e.g. aif-operator-metrics.factory.svc. Leave empty to verify the
+      # discovered endpoint address, usually a pod IP.
       serverName: ""
 
 aggregation:

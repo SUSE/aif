@@ -1,22 +1,9 @@
 {{- if and .Values.metrics.enable .Values.metrics.serviceMonitor.enabled }}
-{{- /* Opt-in: rendered only when metrics.serviceMonitor.enabled is set, so the
-      monitoring.coreos.com CRD is never required by default installs.
-      Scraping, authentication and TLS verification follow the SUSE
-      Observability Agent guide:
-      https://documentation.suse.com/en-us/cloudnative/suse-observability/latest/en/use/metrics/k8s-otel-prometheus-scraping.html
-*/ -}}
 {{- $fullName := include "aif-operator.fullname" . }}
 {{- $monitorNs := .Values.metrics.serviceMonitor.namespace | default .Release.Namespace }}
 {{- $metricsSvcName := include "aif-operator.serviceName" (dict "context" . "suffix" "metrics") }}
-{{- $derivedServerName := printf "%s.%s.svc" $metricsSvcName .Release.Namespace }}
-{{- /* Endpoint credentials must have exactly one source: only two combinations
-      can be configured together, and they are the coexistence case the chart
-      intentionally supports (legacyTokenAuth's minted token + a
-      scraperServiceAccount grant for a different scraper). Setting BOTH
-      Secret selectors would leave the sent credential ambiguous, so that is
-      the only refused combination. */ -}}
 {{- if and .Values.metrics.serviceMonitor.existingCredentialsSecret.name .Values.metrics.serviceMonitor.legacyTokenAuth.enable }}
-{{- fail "metrics.serviceMonitor: ambiguous credential source; set at most one of existingCredentialsSecret.name and legacyTokenAuth.enable" }}
+{{- fail "metrics.serviceMonitor accepts only one credential source. Choose existingCredentialsSecret.name or legacyTokenAuth.enable." }}
 {{- end }}
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
@@ -41,63 +28,35 @@ spec:
       interval: {{ .Values.metrics.serviceMonitor.interval }}
       path: /metrics
       {{- if .Values.metrics.serviceMonitor.existingCredentialsSecret.name }}
-      # BYO credential: reference an existing, independently managed Secret
-      # (selector only, nothing minted; resolved in the ServiceMonitor's
-      # namespace). The identity behind the Secret needs the metrics-reader
-      # grant (your own, or scraperServiceAccount.name below).
       authorization:
         type: Bearer
         credentials:
           name: {{ .Values.metrics.serviceMonitor.existingCredentialsSecret.name | quote }}
           key: {{ .Values.metrics.serviceMonitor.existingCredentialsSecret.key | default "token" | quote }}
       {{- else if .Values.metrics.serviceMonitor.legacyTokenAuth.enable }}
-      # Legacy opt-in: a service-account-token Secret is minted in the
-      # monitor's namespace (prometheus-operator resolves endpoint
-      # credentials there, even cross-namespace). Only this mode emits a
-      # credential; scraperServiceAccount.name separately renders a second
-      # grant WITHOUT one, so scrapers with different token mechanics can
-      # both scrape during a transition.
       authorization:
         type: Bearer
         credentials:
           key: token
           name: {{ $fullName }}-metrics-scrape-token
       {{- else if .Values.metrics.serviceMonitor.scraperServiceAccount.name }}
-      # Rotating token: the scraper sends its own ServiceAccount token, read
-      # fresh from its projected mount on every scrape. The file resolves
-      # inside the Prometheus pod (standard service-account mount path); the
-      # grant it relies on is rendered below.
-      bearerTokenFile: {{ .Values.metrics.serviceMonitor.scraperServiceAccount.bearerTokenFile | default "/var/run/secrets/kubernetes.io/serviceaccount/token" }}
+      bearerTokenFile: {{ .Values.metrics.serviceMonitor.scraperServiceAccount.bearerTokenFile | default "/var/run/secrets/kubernetes.io/serviceaccount/token" | quote }}
       {{- end }}
-      {{- if and .Values.metrics.serviceMonitor.tlsConfig.caSecret .Values.metrics.serviceMonitor.tlsConfig.serverName }}
-      # Verified TLS against the explicitly configured serverName (SNI +
-      # hostname check). Discovery dials the endpoint pod IP, so a
-      # provisioned certificate whose SAN is a DNS name — e.g. the metrics
-      # Service DNS name aif-operator-metrics.<release-ns>.svc — verifies
-      # only by asserting that name here.
+      {{- if .Values.metrics.serviceMonitor.tlsConfig.caSecret }}
       tlsConfig:
         ca:
           secret:
-            name: {{ .Values.metrics.serviceMonitor.tlsConfig.caSecret }}
+            name: {{ .Values.metrics.serviceMonitor.tlsConfig.caSecret | quote }}
             key: tls.crt
-        serverName: {{ .Values.metrics.serviceMonitor.tlsConfig.serverName | quote }}
-      {{- else if .Values.metrics.serviceMonitor.tlsConfig.caSecret }}
-      # Verified TLS checking the address actually dialed: for certificates
-      # carrying the endpoint pod IP itself.
-      tlsConfig:
-        ca:
-          secret:
-            name: {{ .Values.metrics.serviceMonitor.tlsConfig.caSecret }}
-            key: tls.crt
+        {{- with .Values.metrics.serviceMonitor.tlsConfig.serverName }}
+        serverName: {{ . | quote }}
+        {{- end }}
       {{- else if .Values.metrics.serviceMonitor.tlsConfig.insecureSkipVerify }}
-      # Explicit insecure ack instead of a provisioned CA.
       tlsConfig:
         insecureSkipVerify: true
       {{- end }}
 {{- if .Values.metrics.serviceMonitor.scraperServiceAccount.name }}
 ---
-# Grant for the scraper you already run: binds the EXISTING metrics-reader
-# ClusterRole to the named ServiceAccount and mints nothing.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -110,13 +69,11 @@ roleRef:
   name: {{ include "aif-operator.serviceName" (dict "context" . "suffix" "metrics-reader") }}
 subjects:
   - kind: ServiceAccount
-    name: {{ .Values.metrics.serviceMonitor.scraperServiceAccount.name }}
-    namespace: {{ .Values.metrics.serviceMonitor.scraperServiceAccount.namespace | default $monitorNs }}
+    name: {{ .Values.metrics.serviceMonitor.scraperServiceAccount.name | quote }}
+    namespace: {{ .Values.metrics.serviceMonitor.scraperServiceAccount.namespace | default $monitorNs | quote }}
 {{- end }}
 {{- if .Values.metrics.serviceMonitor.legacyTokenAuth.enable }}
 ---
-{{- /* Legacy identity pieces, in the monitor's namespace so the credentials
-      reference and its grant both resolve there. */ -}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

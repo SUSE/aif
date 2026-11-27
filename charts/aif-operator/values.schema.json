@@ -235,7 +235,7 @@
             "enabled": {
               "type": "boolean",
               "default": false,
-              "description": "Create a ServiceMonitor for prometheus-operator scrapes. Requires the monitoring.coreos.com ServiceMonitor CRD on the cluster; keep false when no prometheus-operator is installed."
+              "description": "Create a ServiceMonitor for a compatible scraper. Requires the monitoring.coreos.com ServiceMonitor CRD."
             },
             "namespace": {
               "type": "string",
@@ -260,7 +260,7 @@
                 "name": {
                   "type": "string",
                   "default": "",
-                  "description": "Name of an EXISTING, independently managed bearer-token Secret; only the authorization.credentials selector is rendered (no ServiceAccount or Secret minted). Mutually exclusive with legacyTokenAuth.enable and scraperServiceAccount.name; resolved in the ServiceMonitor's namespace. The identity behind the Secret needs the metrics-reader grant (own, or scraperServiceAccount.name rendered by this chart)."
+                  "description": "Bearer token Secret in the ServiceMonitor namespace, managed by its owner. Use either this Secret or legacyTokenAuth. The identity it authenticates needs permission to read /metrics."
                 },
                 "key": {
                   "type": "string",
@@ -275,7 +275,7 @@
                 "name": {
                   "type": "string",
                   "default": "",
-                  "description": "Name of the ALREADY-RUNNING scraper's ServiceAccount (e.g. Rancher monitoring's Prometheus). Renders a ClusterRoleBinding to the chart's existing metrics-reader role plus the endpoint's bearerTokenFile so the scraper sends its own rotating projected token. No ServiceAccount or token Secret is minted."
+                  "description": "Existing ServiceAccount to bind to the metrics-reader role. If no Secret source is selected, the monitor uses bearerTokenFile."
                 },
                 "namespace": {
                   "type": "string",
@@ -295,7 +295,7 @@
                 "enable": {
                   "type": "boolean",
                   "default": false,
-                  "description": "Legacy fallback: mint a ServiceAccount and a LONG-LIVED kubernetes.io/service-account-token Secret in the ServiceMonitor's namespace (so the endpoint credentials reference resolves there) and point the endpoint's bearer credentials at it. Prefer scraperServiceAccount on Kubernetes 1.24+."
+                  "description": "Create a dedicated ServiceAccount and long-lived bearer token in the ServiceMonitor namespace. Use either this option or existingCredentialsSecret."
                 }
               }
             },
@@ -310,12 +310,12 @@
                 "caSecret": {
                   "type": "string",
                   "default": "",
-                  "description": "Name of a Secret whose tls.crt key holds the CA bundle verifying the metrics server certificate. Resolved by prometheus-operator in the SERVICE MONITOR'S namespace; provision it there. Takes precedence over insecureSkipVerify; the server certificate must carry the verified server name SAN (see serverName)."
+                  "description": "Secret in the ServiceMonitor namespace whose tls.crt holds the CA bundle for the metrics server. Takes precedence over insecureSkipVerify."
                 },
                 "serverName": {
                   "type": "string",
                   "default": "",
-                  "description": "Server name the scraper verifies the certificate against (and sends as SNI). Empty: derived as <metrics Service>.<release-namespace>.svc, the SAN of a Service-DNS certificate; discovery dials the pod IP so a DNS-SAN certificate verifies only via this field. The literal value 'none' withholds it (for certificates carrying the pod IP itself)."
+                  "description": "Optional certificate name to verify when caSecret is set. Leave empty to verify the discovered endpoint address."
                 }
               }
             }

@@ -62,17 +62,12 @@ tests:
       - equal:
           path: spec.endpoints[0].path
           value: /metrics
-      # Default scrapers carry their own rotating identity; the chart mints
-      # no ServiceAccount, no token Secret, and renders no endpoint
-      # credentials unless explicitly asked.
-      - notContains:
-          path: spec.endpoints
-          content:
-            authorization:
-      - notContains:
-          path: spec.endpoints
-          content:
-            tlsConfig:
+      - notExists:
+          path: spec.endpoints[0].authorization
+      - notExists:
+          path: spec.endpoints[0].bearerTokenFile
+      - notExists:
+          path: spec.endpoints[0].tlsConfig
 
   - it: the ServiceMonitor carries operator-chosen discovery labels
     template: templates/metrics/service-monitor.yaml
@@ -110,10 +105,9 @@ tests:
           path: spec.endpoints[0].bearerTokenFile
           value: /var/run/secrets/kubernetes.io/serviceaccount/token
         documentIndex: 0
-      - notContains:
-          path: spec.endpoints
-          content:
-            authorization:
+      - notExists:
+          path: spec.endpoints[0].authorization
+        documentIndex: 0
       - containsDocument:
           kind: ClusterRoleBinding
           apiVersion: rbac.authorization.k8s.io/v1
@@ -203,30 +197,48 @@ tests:
       metrics.serviceMonitor.scraperServiceAccount:
         name: my-prometheus
     asserts:
-      - notContains:
-          path: documentSet
-          content:
-            kind: Secret
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: ClusterRoleBinding
+        documentIndex: 1
 
-  - it: credential sources are single-choice — legacy mode still renders its full legacy set
-    # (The chart fails to render when two of legacyTokenAuth / the existing
-    # Secret / scraperServiceAccount are set together; the refusing case is
-    # asserted by the CI shell check below these suites, since helm-unittest
-    # cannot observe render failures.)
+  - it: preserves both reader grants when a legacy credential is selected
     template: templates/metrics/service-monitor.yaml
     set:
       metrics.serviceMonitor.enabled: true
-      metrics.serviceMonitor.namespace: cattle-monitoring-system
       metrics.serviceMonitor.legacyTokenAuth.enable: true
+      metrics.serviceMonitor.scraperServiceAccount.name: my-prometheus
     asserts:
       - hasDocuments:
-          count: 4
+          count: 5
+      - equal:
+          path: spec.endpoints[0].authorization.credentials.name
+          value: aif-operator-metrics-scrape-token
+        documentIndex: 0
+      - notExists:
+          path: spec.endpoints[0].bearerTokenFile
+        documentIndex: 0
       - containsDocument:
-          kind: Secret
-          apiVersion: v1
-          name: aif-operator-metrics-scrape-token
-          namespace: cattle-monitoring-system
+          kind: ClusterRoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: aif-operator-metrics-scrape-grant
+        documentIndex: 1
+      - containsDocument:
+          kind: ClusterRoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: aif-operator-metrics-scrape
         documentIndex: 3
+
+  - it: rejects two Secret sources for one endpoint
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.existingCredentialsSecret.name: managed-token
+      metrics.serviceMonitor.legacyTokenAuth.enable: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "metrics.serviceMonitor accepts only one credential source. Choose existingCredentialsSecret.name or legacyTokenAuth.enable."
 
   - it: the ServiceMonitor may scrape the self-signed cert insecurely (explicit ack)
     template: templates/metrics/service-monitor.yaml
@@ -250,13 +262,10 @@ tests:
       - equal:
           path: spec.endpoints[0].tlsConfig.ca.secret.key
           value: tls.crt
-      - equal:
-          path: spec.endpoints[0].tlsConfig
-          value:
-            ca:
-              secret:
-                key: tls.crt
-                name: metrics-tls-ca
+      - notExists:
+          path: spec.endpoints[0].tlsConfig.serverName
+      - notExists:
+          path: spec.endpoints[0].tlsConfig.insecureSkipVerify
 
   - it: serverName composes with the CA for a Service-DNS certificate
     template: templates/metrics/service-monitor.yaml
@@ -269,18 +278,21 @@ tests:
           path: spec.endpoints[0].tlsConfig.serverName
           value: aif-operator-metrics.aif-operator.svc
 
-  - it: an explicit tlsConfig.serverName override wins over the derived Service DNS name
+  - it: verifies a custom certificate name even when insecureSkipVerify was requested
     template: templates/metrics/service-monitor.yaml
     set:
       metrics.serviceMonitor.enabled: true
       metrics.serviceMonitor.tlsConfig.caSecret: metrics-tls-ca
       metrics.serviceMonitor.tlsConfig.serverName: metrics.factory.example.internal
+      metrics.serviceMonitor.tlsConfig.insecureSkipVerify: true
     asserts:
       - equal:
           path: spec.endpoints[0].tlsConfig.serverName
           value: metrics.factory.example.internal
+      - notExists:
+          path: spec.endpoints[0].tlsConfig.insecureSkipVerify
 
-  - it: serverName "none" withholds the field for IP-certificate users
+  - it: treats a single-label server name as a literal name
     template: templates/metrics/service-monitor.yaml
     set:
       metrics.serviceMonitor.enabled: true
@@ -300,20 +312,16 @@ tests:
       metrics.serviceMonitor.enabled: true
       metrics.serviceMonitor.tlsConfig.serverName: metrics.factory.example.internal
     asserts:
-      - notContains:
-          path: spec.endpoints
-          content:
-            tlsConfig:
+      - notExists:
+          path: spec.endpoints[0].tlsConfig
 
   - it: neither CA nor insecure ack leaves tlsConfig entirely absent
     template: templates/metrics/service-monitor.yaml
     set:
       metrics.serviceMonitor.enabled: true
     asserts:
-      - notContains:
-          path: spec.endpoints
-          content:
-            tlsConfig:
+      - notExists:
+          path: spec.endpoints[0].tlsConfig
 
   - it: an existing credential Secret renders the selector only — nothing minted
     template: templates/metrics/service-monitor.yaml
@@ -334,10 +342,40 @@ tests:
       - equal:
           path: spec.endpoints[0].authorization.credentials.key
           value: bearer
-      - notContains:
-          path: spec.endpoints
-          content:
-            bearerTokenFile:
+      - notExists:
+          path: spec.endpoints[0].bearerTokenFile
+
+  - it: binds the reader ServiceAccount while sending the existing Secret credential
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.namespace: monitors
+      metrics.serviceMonitor.existingCredentialsSecret.name: managed-token
+      metrics.serviceMonitor.scraperServiceAccount.name: metric-reader
+      metrics.serviceMonitor.scraperServiceAccount.namespace: scraper
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: metadata.namespace
+          value: monitors
+        documentIndex: 0
+      - equal:
+          path: spec.endpoints[0].authorization.credentials
+          value:
+            name: managed-token
+            key: token
+        documentIndex: 0
+      - notExists:
+          path: spec.endpoints[0].bearerTokenFile
+        documentIndex: 0
+      - equal:
+          path: subjects[0]
+          value:
+            kind: ServiceAccount
+            name: metric-reader
+            namespace: scraper
+        documentIndex: 1
 
   - it: the existing credential default key is token
     template: templates/metrics/service-monitor.yaml
