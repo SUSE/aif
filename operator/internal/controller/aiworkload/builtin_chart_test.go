@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apixv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -170,6 +171,54 @@ func TestBuiltinChart_EmptyInstallValuesAreFine(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("an empty values override must be accepted: %v", err)
+	}
+}
+
+func TestBuiltinChart_GetsOnlyItsAdditionalPullSecretVendors(t *testing.T) {
+	const opNS, ns = "aif-operator", "setup"
+	settings := &aiplatformv1alpha1.Settings{
+		ObjectMeta: metav1.ObjectMeta{Name: operatorSettingsName, Namespace: opNS},
+		Spec: aiplatformv1alpha1.SettingsSpec{Nvidia: aiplatformv1alpha1.NvidiaSettings{
+			UserSecretRef:  &aiplatformv1alpha1.SecretKeyRef{Name: "ngc-user", Key: "username"},
+			TokenSecretRef: &aiplatformv1alpha1.SecretKeyRef{Name: "ngc-token", Key: "token"},
+		}},
+	}
+	user := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ngc-user", Namespace: opNS}, Data: map[string][]byte{"username": []byte("$oauthtoken")}}
+	token := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ngc-token", Namespace: opNS}, Data: map[string][]byte{"token": []byte("nvapi-test")}}
+	builtin := clusterRepoInfo{Kind: repoKindBuiltin}
+
+	run := func(c aiplatformv1alpha1.BlueprintComponent) (*aiplatformv1alpha1.AIWorkload, map[string]any) {
+		t.Helper()
+		scheme := newAppTestScheme(t)
+		r := &AIWorkloadReconciler{
+			Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(settings, user, token).Build(),
+			Scheme: scheme, OperatorNamespace: opNS,
+		}
+		w := newBlueprintWorkload(time.Now())
+		vals := map[string]any{}
+		if err := r.injectComponentPullSecrets(context.Background(), w, c, builtin, ns, vals); err != nil {
+			t.Fatalf("injectComponentPullSecrets: %v", err)
+		}
+		return w, vals
+	}
+	base := aiplatformv1alpha1.BlueprintComponent{
+		ChartRepo: builtinchart.Repo, ChartName: builtinchart.Overlay, ChartVersion: "1.0.0",
+		Vendor: aiplatformv1alpha1.ComponentVendorNvidia,
+	}
+
+	w, vals := run(base)
+	if len(w.Status.PullSecretDeliveries) != 0 || len(vals) != 0 {
+		t.Fatalf("a built-in chart has no images: deliveries = %+v, values = %v", w.Status.PullSecretDeliveries, vals)
+	}
+
+	extra := base
+	extra.AdditionalPullSecretVendors = []aiplatformv1alpha1.ComponentVendor{aiplatformv1alpha1.ComponentVendorNvidia}
+	w, vals = run(extra)
+	if len(vals) != 0 {
+		t.Fatalf("additional vendors must not touch values, got %v", vals)
+	}
+	if len(w.Status.PullSecretDeliveries) != 1 || w.Status.PullSecretDeliveries[0].Namespace != ns || len(w.Status.PullSecretDeliveries[0].Names) == 0 {
+		t.Fatalf("deliveries = %+v, want the additional vendor's secrets in %s", w.Status.PullSecretDeliveries, ns)
 	}
 }
 
