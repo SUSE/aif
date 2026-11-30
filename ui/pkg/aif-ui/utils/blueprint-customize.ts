@@ -3,15 +3,15 @@ import { BUILTIN_CHART_REPO } from '../types/blueprint-types';
 import type { BlueprintComponent, ComponentKustomize } from '../types/blueprint-types';
 import type { ComponentValueOverride, AIWorkloadStatus, ResolvedValue } from '../types/aiworkload-types';
 
-// deepMergeValues recursively merges override onto base: override wins on
-// scalars, nested plain objects merge key-by-key, arrays/other types replace
-// wholesale. Mirrors the operator's dario.cat/mergo(WithOverride) semantics
-// so this preview matches what the operator actually renders.
 // True for a component of the operator's built-in chart: it has no catalog entry and no Helm values.
 export function isBuiltinChartRepo(chartRepo: string | undefined): boolean {
   return chartRepo === BUILTIN_CHART_REPO;
 }
 
+// deepMergeValues recursively merges override onto base: override wins on
+// scalars, nested plain objects merge key-by-key, arrays/other types replace
+// wholesale. Mirrors the operator's dario.cat/mergo(WithOverride) semantics
+// so this preview matches what the operator actually renders.
 export function deepMergeValues(base: Record<string, any>, override: Record<string, any>): Record<string, any> {
   const result: Record<string, any> = { ...base };
   for (const key of Object.keys(override)) {

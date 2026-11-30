@@ -1156,23 +1156,27 @@ func (r *AIWorkloadReconciler) injectorForRepo(vendor aiplatformv1alpha1.Compone
 // the extras deliver Secrets without touching the chart's values. It records the
 // secret names on w.Status.PullSecretDeliveries for ns (the merge deduplicates). On a custom
 // repo every vendor resolves to the repo's own injector, so no vendor's
-// credentials leak into it.
+// credentials leak into it. A built-in chart has no images, so it gets no primary
+// injector; only its additional vendors are delivered, for its overlay.
 func (r *AIWorkloadReconciler) injectComponentPullSecrets(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, c aiplatformv1alpha1.BlueprintComponent, repoInfo clusterRepoInfo, ns string, vals map[string]any) error {
 	writeLocal := targetsLocalCluster(w)
-	injector := r.injectorForRepo(c.Vendor, repoInfo, c.ChartName)
-	var cleared map[string]any
-	if _, ok := injector.(*suseInjector); ok {
+	var names []string
+	if repoInfo.Kind != repoKindBuiltin {
+		injector := r.injectorForRepo(c.Vendor, repoInfo, c.ChartName)
+		var cleared map[string]any
+		if _, ok := injector.(*suseInjector); ok {
+			var err error
+			if cleared, err = userClearedPullSecrets(w, c); err != nil {
+				return err
+			}
+		}
 		var err error
-		if cleared, err = userClearedPullSecrets(w, c); err != nil {
+		if names, err = injector.Apply(ctx, r.localCC(), ns, repoInfo, vals, writeLocal); err != nil {
 			return err
 		}
-	}
-	names, err := injector.Apply(ctx, r.localCC(), ns, repoInfo, vals, writeLocal)
-	if err != nil {
-		return err
-	}
-	for path, v := range cleared {
-		autovalues.Set(vals, path, v)
+		for path, v := range cleared {
+			autovalues.Set(vals, path, v)
+		}
 	}
 	for _, v := range c.AdditionalPullSecretVendors {
 		extra, err := r.injectorForRepo(v, repoInfo, c.ChartName).Apply(ctx, r.localCC(), ns, repoInfo, map[string]any{}, writeLocal)
