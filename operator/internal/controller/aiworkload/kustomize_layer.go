@@ -181,9 +181,10 @@ func hasEffectiveOverlay(w *aiplatformv1alpha1.AIWorkload, c aiplatformv1alpha1.
 // with its chart embedded instead of a HelmOp: always for git-backed repos (a
 // HelmOp cannot pull from git), and for any component with a Kustomize overlay,
 // because Fleet's HelmOp controller drops spec.resources when it builds the
-// Bundle, so a HelmOp can never carry overlay files to the agent.
+// Bundle, so a HelmOp can never carry overlay files to the agent. A built-in
+// chart has no repository a HelmOp could pull from, so it is always embedded.
 func usesEmbeddedChart(w *aiplatformv1alpha1.AIWorkload, c aiplatformv1alpha1.BlueprintComponent, repoInfo clusterRepoInfo) bool {
-	return repoInfo.Kind == repoKindGit || hasEffectiveOverlay(w, c)
+	return repoInfo.Kind == repoKindGit || repoInfo.Kind == repoKindBuiltin || hasEffectiveOverlay(w, c)
 }
 
 // overlayDigest is the fingerprint input for a resolved overlay: the sha256 of

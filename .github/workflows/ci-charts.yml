@@ -106,7 +106,9 @@ jobs:
         run: python3 -m unittest discover -s tests -q
 
       # Published name-version Blueprints are immutable (see build.py): changing
-      # shared sources must come with a version bump, which writes a new file.
+      # shared sources must come with a version bump, which writes a new file. The one
+      # exception is an entry in allowed-published-changes.txt naming the file's blob on
+      # the base branch: it covers exactly that content, so it lapses once the change merges.
       - name: Keep published Run:ai Blueprints unchanged
         if: github.event_name == 'pull_request'
         working-directory: .
@@ -115,6 +117,7 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          allow=charts/aif-operator/blueprint-src/nvidia-runai/allowed-published-changes.txt
           status=0
           published=$(git ls-tree -r --name-only "origin/${BASE_REF}" -- charts/aif-operator/files/blueprints/ \
                         | grep -E '/nvidia-runai[^/]*-[^/]*\.yaml$' || true)
@@ -123,9 +126,14 @@ jobs:
               echo "::error::${f} is published on ${BASE_REF} and must not be deleted or renamed"
               status=1
             elif ! git diff --quiet "origin/${BASE_REF}" -- "$f"; then
-              echo "::error file=${f}::${f} is published on ${BASE_REF} and must not change; bump version in variants/nvaie.yaml instead"
-              git diff --stat "origin/${BASE_REF}" -- "$f"
-              status=1
+              base_blob=$(git rev-parse "origin/${BASE_REF}:${f}")
+              if [ -f "$allow" ] && awk -v b="$base_blob" -v f="$f" '$1 == b && $2 == f { found = 1 } END { exit !found }' "$allow"; then
+                echo "::notice file=${f}::${f} is published on ${BASE_REF} and changes here, as ${allow} allows for blob ${base_blob}"
+              else
+                echo "::error file=${f}::${f} is published on ${BASE_REF} and must not change; bump version in variants/nvaie.yaml instead, or list blob ${base_blob} in ${allow}"
+                git diff --stat "origin/${BASE_REF}" -- "$f"
+                status=1
+              fi
             fi
           done
           exit "${status}"

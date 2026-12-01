@@ -468,7 +468,7 @@ Run:ai UI.
   hand-out on without setting a secret still hands out no credential. For a private
   registry, set `global.imagePullSecrets` and `keycloakx.imagePullSecrets` on
   `control-plane` to its pull secret, and that setting to `true`.
-- **Known limitation:** on downstream clusters the `prometheus-statsd-exporter`
+- **Known limitation:** on downstream clusters the `aif-overlay`
   bundle can show `Modified` with "namespace.v1 runai is not owned by us". The
   Blueprint creates the `runai` namespace with its Pod Security labels, and the
   operator's pull-secret release later adopts it. The namespace, its labels and
@@ -489,3 +489,20 @@ Run:ai UI.
   verifies that it builds. Its Run:ai charts and images are public, so no NVIDIA
   NGC key is needed; Application Collection credentials are still required. GitOps install mode is not supported for it, for the
   same Helm release size reason as above.
+
+## Built-in carrier chart for Blueprints
+
+A Blueprint component can now be only a Kustomize overlay: `chartRepo: aif-builtin`,
+`chartName: aif-overlay`, `chartVersion: 1.0.0` is a chart generated inside the
+operator that renders nothing, so nothing needs publishing, pulling or mirroring and
+no credentials are involved. The Run:ai Blueprint uses it for its setup component
+(CA, `runai` namespace, `clusters.run.ai` CRD, preflight) instead of the
+`prometheus-statsd-exporter` chart it carried the overlay on before; the component is
+now named `aif-overlay` in the install UI and in status messages. A Blueprint can have
+one `aif-overlay` component. The chart has no templates, so Helm values would be
+ignored: the operator API rejects `values` and `valuesFrom` on such a component, and
+install-time values for it, and rejects an unknown built-in chart or version, when a
+Blueprint or workload is saved; Blueprints applied another way (Helm, git) are checked
+when the component renders. The name `aif-builtin` can't be used for a custom
+repository. Installing a Blueprint that uses it needs this operator version; an older
+operator reports the `aif-builtin` repository as not ready.

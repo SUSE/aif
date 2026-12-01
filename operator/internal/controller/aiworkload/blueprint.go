@@ -47,6 +47,7 @@ import (
 	"github.com/SUSE/aif-operator/internal/autovalues"
 	"github.com/SUSE/aif-operator/internal/blueprintdeps"
 	"github.com/SUSE/aif-operator/internal/blueprintpolicy"
+	"github.com/SUSE/aif-operator/internal/builtinchart"
 	"github.com/SUSE/aif-operator/internal/cluster"
 	"github.com/SUSE/aif-operator/internal/credentials"
 	igit "github.com/SUSE/aif-operator/internal/git"
@@ -65,6 +66,8 @@ const (
 	repoKindHTTP repoKind = "http"
 	repoKindOCI  repoKind = "oci"
 	repoKindGit  repoKind = "git"
+	// repoKindBuiltin is the operator's own charts (internal/builtinchart): no ClusterRepo behind it.
+	repoKindBuiltin repoKind = "builtin"
 )
 
 type clusterRepoInfo struct {
@@ -1153,23 +1156,27 @@ func (r *AIWorkloadReconciler) injectorForRepo(vendor aiplatformv1alpha1.Compone
 // the extras deliver Secrets without touching the chart's values. It records the
 // secret names on w.Status.PullSecretDeliveries for ns (the merge deduplicates). On a custom
 // repo every vendor resolves to the repo's own injector, so no vendor's
-// credentials leak into it.
+// credentials leak into it. A built-in chart has no images, so it gets no primary
+// injector; only its additional vendors are delivered, for its overlay.
 func (r *AIWorkloadReconciler) injectComponentPullSecrets(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, c aiplatformv1alpha1.BlueprintComponent, repoInfo clusterRepoInfo, ns string, vals map[string]any) error {
 	writeLocal := targetsLocalCluster(w)
-	injector := r.injectorForRepo(c.Vendor, repoInfo, c.ChartName)
-	var cleared map[string]any
-	if _, ok := injector.(*suseInjector); ok {
+	var names []string
+	if repoInfo.Kind != repoKindBuiltin {
+		injector := r.injectorForRepo(c.Vendor, repoInfo, c.ChartName)
+		var cleared map[string]any
+		if _, ok := injector.(*suseInjector); ok {
+			var err error
+			if cleared, err = userClearedPullSecrets(w, c); err != nil {
+				return err
+			}
+		}
 		var err error
-		if cleared, err = userClearedPullSecrets(w, c); err != nil {
+		if names, err = injector.Apply(ctx, r.localCC(), ns, repoInfo, vals, writeLocal); err != nil {
 			return err
 		}
-	}
-	names, err := injector.Apply(ctx, r.localCC(), ns, repoInfo, vals, writeLocal)
-	if err != nil {
-		return err
-	}
-	for path, v := range cleared {
-		autovalues.Set(vals, path, v)
+		for path, v := range cleared {
+			autovalues.Set(vals, path, v)
+		}
 	}
 	for _, v := range c.AdditionalPullSecretVendors {
 		extra, err := r.injectorForRepo(v, repoInfo, c.ChartName).Apply(ctx, r.localCC(), ns, repoInfo, map[string]any{}, writeLocal)
@@ -1699,6 +1706,9 @@ func worstClusterPhase(a, b aiplatformv1alpha1.AIWorkloadClusterPhase) aiplatfor
 // resolveClusterRepo looks up a Rancher ClusterRepo by name and returns its URL and
 // optional clientSecret name (stored in cattle-system by Rancher's catalog system).
 func (r *AIWorkloadReconciler) resolveClusterRepo(ctx context.Context, repoName string) (clusterRepoInfo, error) {
+	if builtinchart.IsRepo(repoName) {
+		return clusterRepoInfo{Name: repoName, Kind: repoKindBuiltin}, nil
+	}
 	cr := &unstructured.Unstructured{}
 	cr.SetGroupVersionKind(clusterRepoGVK)
 	if err := r.Get(ctx, types.NamespacedName{Name: repoName}, cr); err != nil {
