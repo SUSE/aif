@@ -422,6 +422,18 @@ suseai:
     noInstancesFiltered: No instances match your search criteria. Try adjusting your filters.
     noInstancesAvailable: This application has not been installed yet.
   wizard:
+    questions:
+      required: "{label} is required."
+      invalid: "{label} has an invalid value."
+      questionsArray: "Invalid questions metadata: a questions array is required."
+      questionsVariables: "Invalid questions metadata: check variable paths, question types, and options."
+      yamlInvalid: "Values must be a valid YAML mapping. Fix the YAML before continuing."
+      loadFailed: "Chart questions could not be loaded. You can edit YAML or retry loading the chart metadata."
+      retry: "Retry"
+      upgradeTitle: "Upgrade Blueprint Workload"
+      targetUnavailable: "The target Blueprint is unavailable. Reload the catalog before upgrading."
+      removedComponents: "These components and their overrides are removed in the target version:"
+      back: "Back"
     steps:
       basicInfo: Basic Information
       targetCluster: Target Cluster

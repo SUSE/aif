@@ -15,6 +15,10 @@ import { listAIWorkloads, getRegistryStatus, getCapabilities } from '../../../ut
 import { fetchUserNamespaces } from '../../../services/rancher-apps';
 import { listCatalogApps } from '../../../services/cluster-service';
 
+vi.mock('@shell/components/YamlEditor', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@shell/components/YamlEditor')>(),
+  default: { template: '<textarea />' },
+}));
 vi.mock('../../../utils/blueprint-api', async (original) => ({
   ...await original<typeof import('../../../utils/blueprint-api')>(), getBlueprint: vi.fn(),
 }));
@@ -50,7 +54,7 @@ async function setup(mode: 'install' | 'manage' = 'install', query: Record<strin
       config: { globalProperties: { $store: store, $route: route, $router: router } as unknown as ComponentCustomProperties },
       directives: { 'clean-html': {} },
       stubs:      {
-        TargetStep: true, BlueprintCustomizeStep: true, RouterLink: true, Loading: true, Banner: { template: '<div><slot /></div>' }, t: true,
+        TargetStep: true, BlueprintCustomizeStep: true, RouterLink: true, Loading: true, YamlEditor: true, Banner: { template: '<div><slot /></div>' }, t: true,
       },
     },
   });

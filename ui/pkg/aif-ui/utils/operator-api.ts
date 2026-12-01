@@ -1,5 +1,5 @@
 import { operatorFetch } from './operator-config';
-import type { AIWorkload, AIWorkloadSpec, AIWorkloadStatus, Capabilities, RegistryStatus } from '../types/aiworkload-types';
+import type { AIWorkload, AIWorkloadSpec, AIWorkloadStatus, Capabilities, ComponentValueOverride, RegistryStatus } from '../types/aiworkload-types';
 
 export function getSettings(timeoutMs?: number): Promise<any> {
   return operatorFetch('/api/v1/settings', { timeout: timeoutMs });
@@ -65,10 +65,11 @@ export function upgradeAIWorkload(
   namespace: string,
   name:      string,
   targetVersion: string,
+  componentValues?: ComponentValueOverride[],
 ): Promise<{ status: string; targetVersion: string }> {
   return operatorFetch(
     `/api/v1/namespaces/${ encodeURIComponent(namespace) }/aiworkloads/${ encodeURIComponent(name) }/upgrade`,
-    { method: 'POST', body: JSON.stringify({ targetVersion }) },
+    { method: 'POST', body: JSON.stringify({ targetVersion, componentValues }) },
   );
 }
 

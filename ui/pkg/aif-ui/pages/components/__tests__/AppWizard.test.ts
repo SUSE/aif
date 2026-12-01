@@ -8,7 +8,7 @@ import path from 'node:path';
 import yaml from 'js-yaml';
 import AppWizard from '../AppWizard.vue';
 import {
-  createOrUpgradeApp, ensurePullSecretOnAllSAs, ensureRegistrySecretSimple, ensureServiceAccountPullSecret, fetchUserNamespaces, findChartInRepo, listChartVersions, listClusterRepos,
+  createOrUpgradeApp, ensurePullSecretOnAllSAs, ensureRegistrySecretSimple, ensureServiceAccountPullSecret, fetchChartDefaultValues, fetchUserNamespaces, findChartInRepo, listChartVersions, listClusterRepos,
 } from '../../../services/rancher-apps';
 import { isManagedRepoName } from '../../../services/app-collection';
 import { getRegistryStatus } from '../../../utils/operator-api';
@@ -18,6 +18,7 @@ import { publishToFleetGit } from '../../../services/git-publish';
 vi.mock('../../../services/rancher-apps', async (original) => ({
   ...await original<typeof import('../../../services/rancher-apps')>(),
   fetchUserNamespaces:       vi.fn(),
+  fetchChartDefaultValues:   vi.fn(),
   getAllClusters:            vi.fn().mockResolvedValue([]),
   inferClusterRepoForChart:  vi.fn().mockResolvedValue(null),
   getInstalledHelmDetails:   vi.fn().mockResolvedValue({}),
@@ -342,6 +343,34 @@ describe('app wizard image pull secrets', () => {
 
     expect(vm.form.values.imagePullSecrets).toEqual([{ name: COMBINED }]);
     expect(vm.form.values.global.imagePullSecrets).toEqual([{ name: COMBINED }]);
+  });
+
+  it('acknowledges a defaults reset only after restoring the operator pull secrets', async () => {
+    const vm = await wizardWith('FleetBundle', 'install', { previous: true });
+    vi.mocked(fetchChartDefaultValues).mockResolvedValueOnce('replicas: 2\n');
+    const onLoaded = vi.fn((values: Record<string, unknown>) => {
+      expect(values).toEqual({
+        replicas: 2,
+        imagePullSecrets: [{ name: COMBINED }],
+        global: { imagePullSecrets: [{ name: COMBINED }] },
+      });
+    });
+
+    await vm.onLoadDefaults(onLoaded);
+
+    expect(onLoaded).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not acknowledge a failed defaults reset', async () => {
+    const vm = await wizardWith('FleetBundle', 'install', { previous: true });
+    vi.mocked(fetchChartDefaultValues).mockRejectedValueOnce(new Error('offline'));
+    const onLoaded = vi.fn();
+
+    await vm.onLoadDefaults(onLoaded);
+
+    expect(onLoaded).not.toHaveBeenCalled();
+    expect(vm.form.values.previous).toBe(true);
+    expect(vm.error).toContain('offline');
   });
 
   it('keeps a user pull secret in the Configuration values', async () => {

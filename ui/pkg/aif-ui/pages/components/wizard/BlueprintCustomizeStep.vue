@@ -68,7 +68,13 @@
         </div>
       </Banner>
 
-      <div v-if="expandedPanels.has(idx)" class="accordion-body">
+      <div v-show="expandedPanels.has(idx)" class="accordion-body">
+        <Banner v-if="loadErrors[comp.chartName]" color="warning">
+          {{ t('suseai.wizard.questions.loadFailed', 'Chart questions could not be loaded. You can edit YAML or retry loading the chart metadata.') }}
+          <button type="button" class="btn btn-sm role-secondary" @click="loadChartInfo(comp.chartName, comp.chartRepo, comp.chartVersion)">
+            {{ t('suseai.wizard.questions.retry', 'Retry') }}
+          </button>
+        </Banner>
         <Banner v-if="!editedEnabled[comp.chartName] && runningNames.has(comp.chartName)" color="warning" class="mb-20">
           {{ t('suseai.wizard.warnings.excludingRunningComponent', 'This component is currently deployed — excluding it will remove its resources on the next sync.') }}
         </Banner>
@@ -112,15 +118,17 @@
               :chart-version="comp.chartVersion"
               :loading-values="!!loadingMap[comp.chartName]"
               :version-dirty="false"
-              :has-questions="!!(versionInfoMap[comp.chartName]?.questions)"
-              :questions-source="versionInfoMap[comp.chartName] || null"
+              :has-questions="!!sources[comp.chartName]?.questions?.questions?.length"
+              :questions-source="sources[comp.chartName]"
               :questions-loading="!!questionsLoadingMap[comp.chartName]"
               :ignore-variables="[]"
-              :target-namespace="''"
+              :target-namespace="comp.targetNamespace || targetNamespace"
+              validate-questions
               :mode="mode"
               :in-store="'cluster'"
               @update:values="onValuesUpdate(comp.chartName, $event)"
-              @load-defaults="onValuesUpdate(comp.chartName, JSON.parse(JSON.stringify(blueprintDefaults[comp.chartName] || {})))"
+              @update:valid="validity[comp.chartName] = $event"
+              @load-defaults="loadDefaults(comp.chartName, $event)"
             />
           </Tab>
 
@@ -220,6 +228,7 @@ import { describeValuesFrom } from '../../../utils/values-from';
 import type { ExistingRelease } from '../../../utils/blueprint-preflight';
 import type { BlueprintComponent, ComponentKustomize } from '../../../types/blueprint-types';
 import type { ComponentValueOverride, AIWorkloadStatus } from '../../../types/aiworkload-types';
+import { componentQuestionSource, withQuestionDefaults, type QuestionSource } from '../../../utils/blueprint-questions';
 
 interface Props {
   components:      BlueprintComponent[];
@@ -230,12 +239,6 @@ interface Props {
   // "excluding this will remove it" warning; empty in install mode, where
   // nothing has been deployed yet.
   runningComponents?: string[];
-  // Forwarded to the nested ValuesStep, which normalizes 'install' → Rancher
-  // Questions' 'create' mode and anything else → 'edit'. Defaults to
-  // 'install' so Task 6 (install-mode wiring) needs no changes here; Task 8
-  // passes 'manage' explicitly when this step is used from the manage flow,
-  // so the Questions/YAML editor gets correct edit-vs-create semantics
-  // instead of always behaving as if this were a fresh install.
   mode?: 'install' | 'manage';
   // AIWorkload status for manage mode (contains resolvedValues for locked paths).
   status?: AIWorkloadStatus;
@@ -245,17 +248,16 @@ interface Props {
   // False (the default, fail closed) shows the Advanced tab read-only; the
   // edited state is kept as is.
   advancedEditable?: boolean;
+  targetNamespace?: string;
 }
 interface Emits {
   (e: 'update:modelValue', v: ComponentValueOverride[]): void;
-  // valid is false when every component has been excluded, or the edited
-  // deploy order is invalid — the wizard uses this to block advancing to
-  // Review, mirroring the API's own rejection of those specs.
+  // Component selection, deploy order, and all enabled editors must be valid.
   (e: 'update:valid', v: boolean): void;
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  mode: 'install', runningComponents: () => [], existingReleases: () => ({}), clusterNames: () => ({}), advancedEditable: false,
+  mode: 'install', runningComponents: () => [], existingReleases: () => ({}), clusterNames: () => ({}), advancedEditable: false, targetNamespace: '',
 });
 const emit  = defineEmits<Emits>();
 const vm    = getCurrentInstance()!.proxy as any;
@@ -274,7 +276,12 @@ const releaseLine = (rel: ExistingRelease) => t('suseai.wizard.warnings.alreadyI
 const expandedPanels      = ref(new Set<number>([0]));
 const loadingMap          = ref<Record<string, boolean>>({});
 const questionsLoadingMap = ref<Record<string, boolean>>({});
-const versionInfoMap      = ref<Record<string, any>>({});
+const versionInfoMap      = ref<Record<string, QuestionSource>>({});
+const loadErrors = ref<Record<string, boolean>>({});
+const validity = ref<Record<string, boolean>>({});
+const sources = computed(() => Object.fromEntries(props.components.map((component) => [
+  component.chartName, componentQuestionSource(component, versionInfoMap.value[component.chartName]),
+])));
 
 // blueprintDefaults / blueprintEnabled represent the immutable blueprint definition
 // to diff against. AIWorkload.spec.componentValues holds the deltas from this baseline.
@@ -329,11 +336,15 @@ const advancedError = computed(() => validateDependsOn(props.components.map((c) 
 
 const locked = computed(() => props.mode === 'manage' && props.status ? lockedPaths(props.status) : {});
 
-watch([allDisabled, advancedError], ([disabled, err]) => emit('update:valid', !disabled && err === null), { immediate: true });
+const valid = computed(() => !allDisabled.value && advancedError.value === null && props.components.every((component) =>
+  !editedEnabled.value[component.chartName] ||
+  (!questionsLoadingMap.value[component.chartName] && validity.value[component.chartName] === true)));
+watch(valid, (v) => emit('update:valid', v), { immediate: true });
 
-if (props.components.length > 0) {
-  const first = props.components[0];
-  loadChartInfo(first.chartName, first.chartRepo, first.chartVersion);
+for (const component of props.components) {
+  if (component.questions === undefined) {
+    loadChartInfo(component.chartName, component.chartRepo, component.chartVersion);
+  }
 }
 
 const SENTINEL_HINT_FALLBACKS: Record<string, string> = {
@@ -363,10 +374,6 @@ function togglePanel(idx: number) {
     next.delete(idx);
   } else {
     next.add(idx);
-    const comp = props.components[idx];
-    if (comp && !versionInfoMap.value[comp.chartName]) {
-      loadChartInfo(comp.chartName, comp.chartRepo, comp.chartVersion);
-    }
   }
   expandedPanels.value = next;
 }
@@ -375,14 +382,16 @@ async function loadChartInfo(chartName: string, chartRepo: string, chartVersion:
   if (loadingMap.value[chartName]) return;
   loadingMap.value          = { ...loadingMap.value, [chartName]: true };
   questionsLoadingMap.value = { ...questionsLoadingMap.value, [chartName]: true };
+  loadErrors.value[chartName] = false;
   try {
     await store.dispatch('catalog/load');
     const info = await store.dispatch('catalog/getVersionInfo', {
       repoType: 'cluster', repoName: chartRepo, chartName, versionName: chartVersion,
     });
     versionInfoMap.value = { ...versionInfoMap.value, [chartName]: info };
-  } catch {
-    // Form view falls back to YAML when questions can't be loaded.
+  } catch (error) {
+    console.warn('[SUSE-AI] Chart questions could not be loaded:', chartName, error instanceof Error ? error.message : 'request failed');
+    loadErrors.value[chartName] = true;
   } finally {
     loadingMap.value          = { ...loadingMap.value, [chartName]: false };
     questionsLoadingMap.value = { ...questionsLoadingMap.value, [chartName]: false };
@@ -396,6 +405,12 @@ function emitOverrides() {
 function onValuesUpdate(chartName: string, newValues: Record<string, any>) {
   editedValues.value = { ...editedValues.value, [chartName]: newValues };
   emitOverrides();
+}
+
+function loadDefaults(chartName: string, onLoaded: (values: Record<string, unknown>) => void) {
+  const values = withQuestionDefaults(sources.value[chartName], blueprintDefaults.value[chartName] || {});
+  onValuesUpdate(chartName, values);
+  onLoaded(values);
 }
 
 function onEnabledUpdate(chartName: string, value: boolean) {

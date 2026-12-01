@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
+import type { VueWrapper } from '@vue/test-utils';
+import type { SetupContext } from 'vue';
 import { listGitClusterRepoNames } from '../../../services/rancher-apps';
 import { Banner } from '@components/Banner';
 import { RadioGroup } from '@components/Form/Radio';
@@ -22,7 +24,10 @@ vi.mock('@shell/components/form/LabeledSelect', () => ({
 // Tab switching is Rancher's; render both tabs so their content is inspectable.
 vi.mock('@shell/components/Tabbed', () => ({ default: { name: 'TabbedStub', template: '<div class="tabbed-stub"><slot /></div>' } }));
 vi.mock('@shell/components/Tabbed/Tab', () => ({ default: { props: ['name', 'label'], template: '<section :data-tab="name"><slot /></section>' } }));
-vi.mock('../wizard/ValuesStep.vue', () => ({ default: { name: 'ValuesStepStub', template: '<div class="values-stub" />' } }));
+vi.mock('../wizard/ValuesStep.vue', () => ({ default: {
+  name: 'ValuesStepStub', emits: ['update:valid'], template: '<div class="values-stub" />',
+  setup(_props: unknown, { emit }: SetupContext) { emit('update:valid', true); },
+} }));
 vi.mock('../../../services/rancher-apps', () => ({ listGitClusterRepoNames: vi.fn(async() => []) }));
 
 const overlay = { dir: 'overlay', files: { 'overlay/kustomization.yaml': 'patches: []' } };
@@ -34,7 +39,7 @@ function component(chartName: string, extra: Partial<BlueprintComponent> = {}): 
 }
 
 async function mountStep(components: BlueprintComponent[], existingValues: ComponentValueOverride[] = [], props: Record<string, any> = {}) {
-  const store = { dispatch: vi.fn(async() => ({})), getters: {} };
+  const store = { dispatch: vi.fn(async() => ({ questions: { questions: [] } })), getters: {} };
   const wrapper = mount(BlueprintCustomizeStep, {
     props:  { components, existingValues, ...props },
     global: {
@@ -42,6 +47,7 @@ async function mountStep(components: BlueprintComponent[], existingValues: Compo
       // Rancher's global t(); a globalProperty, so the component's own t still wins.
       plugins:    [{
         install: (app) => {
+          Object.assign(app.config.globalProperties, { $store: store });
           // The shell also types an options-object overload, which these components never use.
           app.config.globalProperties.t = ((key: string, params?: any) => {
             if (params) {
@@ -85,10 +91,11 @@ describe('BlueprintCustomizeStep Advanced tab', () => {
 
   it('shows the blueprint overlay read-only above an editable install overlay', async() => {
     const wrapper = await mountStep([component('b', { kustomize: overlay }), component('a')], [], editable);
-    const editors = wrapper.findAllComponents(KustomizeOverlayEditor);
+    const editors = wrapper.find('.accordion-panel').findAllComponents(KustomizeOverlayEditor);
 
-    expect(editors.map((e) => e.props('mode'))).toEqual(['view', 'edit']);
-    expect(editors[0].props('value')).toEqual(overlay);
+    expect(editors).toHaveLength(2);
+    expect(editors[0].props()).toMatchObject({ mode: 'view', value: overlay });
+    expect(editors[1].props('mode')).toBe('edit');
     expect(editors[1].props('value')).toBeUndefined();
   });
 
@@ -131,7 +138,7 @@ describe('BlueprintCustomizeStep Advanced tab', () => {
     const wrapper = await mountStep([component('b'), component('a')], [{ componentName: 'b', enabled: false }]);
 
     expect(wrapper.text()).toContain('Excluded');
-    expect(wrapper.findComponent({ name: 'TabbedStub' }).exists()).toBe(false);
+    expect(wrapper.find('.accordion-panel').findComponent({ name: 'TabbedStub' }).exists()).toBe(false);
   });
 
   it('shows the blueprint valuesFrom read-only before the overlays', async() => {
@@ -180,7 +187,7 @@ describe('BlueprintCustomizeStep Advanced tab without permission', () => {
       [{ componentName: 'b', kustomize: overlay }],
       { advancedEditable: false },
     );
-    const notes = wrapper.findAllComponents(Banner).filter((b) => b.text().includes(readOnlyNote));
+    const notes = wrapper.find('.accordion-panel').findAllComponents(Banner).filter((b: VueWrapper) => b.text().includes(readOnlyNote));
 
     expect(notes).toHaveLength(1);
     expect(notes[0].props('color')).toBe('info');

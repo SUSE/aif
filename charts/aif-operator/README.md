@@ -513,6 +513,102 @@ The chart ships a curated set of `Blueprint` CRs as plain YAML data files. A sin
          chartVersion: 1.0.0
    ```
 
+### Per-component installation questions
+
+Blueprint authors can embed a Rancher `questions.yaml` document under
+`spec.components[].questions`. This provides a focused form without changing or
+repackaging an upstream Helm chart. Define questions in Git/YAML; the Blueprint
+copy/edit/save-as-new-version flows preserve the document, but do not include a
+question-definition editor.
+
+For example, the following component exposes GPU and storage settings:
+
+```yaml
+chartRepo: application-collection
+chartName: ollama
+chartVersion: 1.55.0
+values:
+  ollama:
+    gpu:
+      enabled: false
+      number: 1
+  persistentVolume:
+    enabled: true
+    size: 30Gi
+questions:
+  questions:
+    - variable: ollama.gpu.enabled
+      label: Enable GPU acceleration
+      description: Requires compatible GPUs and drivers in the target cluster.
+      type: boolean
+      group: Inference
+    - variable: ollama.gpu.number
+      label: GPU count
+      type: int
+      min: 1
+      show_if: "ollama.gpu.enabled=true"
+      group: Inference
+    - variable: persistentVolume.size
+      label: Model storage size
+      type: string
+      required: true
+      group: Storage
+```
+
+The outer `questions` field attaches the document to a component; its inner
+`questions` array is the normal Rancher format. Variables refer directly to that
+component's Helm values, not to another component or the Blueprint spec.
+Question attributes, nested subquestions, and document metadata are preserved.
+Rendering and conditional behavior follow the Rancher Questions component.
+
+| Component metadata | Installation editor |
+| --- | --- |
+| `questions` omitted | Chart questions, or YAML if the chart has none |
+| Nonempty embedded document | Blueprint questions replace all chart questions |
+| `questions: {questions: []}` | YAML only, even if the chart has questions |
+
+Embedded forms do not require fetching chart questions. Malformed embedded
+metadata is reported rather than silently replaced with chart questions.
+Unavailable chart metadata produces a warning and leaves YAML editing available.
+
+Installation and Manage use the same component values in Form and YAML views.
+Values outside the focused form are preserved, and only differences from
+Blueprint defaults are saved in `AIWorkload.spec.componentValues`. Existing
+answers take precedence over defaults. A question's `default` fills a missing
+value only; explicit `false`, `0`, empty strings, and nulls are not replaced.
+Clearing an optional numeric answer saves an explicit `null`, rather than
+retaining the previous number or reapplying a default.
+Put deployment-essential defaults in component `values`: the operator does not
+interpret questions, and headless installations must not depend on opening a UI.
+Question defaults applied by the UI are included in submitted overrides.
+
+Enabled components are validated before Review and submission, including
+collapsed panels. Invalid YAML must be fixed before continuing. Required answers
+are enforced for deployment, not while authoring reusable Blueprint defaults.
+Rancher's conditional questions may reset a hidden question's value to its
+Blueprint default or remove a dynamically introduced value; unrelated values
+are unaffected. Namespace-aware inputs receive the component namespace override,
+or the deployment namespace. Resource choices still use the current Rancher
+store context, not a simultaneous lookup in every selected target cluster.
+
+Upgrading a Blueprint presents the target version's component configuration
+before Review. Target defaults are combined with existing user overrides;
+overrides for removed components are dropped with a visible warning. Configuration
+and the upgrade trigger are submitted together, so the controller handles the
+version transition before rendering the new values. Cancelling writes nothing.
+The upgrade API also continues to accept version-only requests. When supplied,
+`componentValues: []` clears overrides; omitting it preserves existing overrides.
+This does not add value migrations or rollback snapshots.
+
+A `password` question masks its form input only. It does **not** encrypt answers
+or introduce Kubernetes Secret storage. Existing AIWorkload, Helm, Fleet, and
+GitOps visibility/storage rules still apply. Avoid secret defaults in Blueprint
+YAML; use chart-supported Secret references where appropriate.
+
+Install the updated CRDs and operator before publishing questions-bearing
+Blueprints and enabling the updated extension. Changing only question metadata
+does not change the rendered Helm/Fleet configuration or its rollout digest.
+
 ### Validating
 
 Run both checks from the repository root before committing. They are offline (`helm` + `yq` only — no cluster needed):

@@ -4,8 +4,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -13,6 +15,7 @@ import (
 
 	aiplatformv1alpha1 "github.com/SUSE/aif-operator/api/v1alpha1"
 	"github.com/SUSE/aif-operator/internal/blueprintpolicy"
+	"github.com/SUSE/aif-operator/internal/naming"
 )
 
 // Request annotation names — MUST match the controller package literals (Plan 2/4).
@@ -73,9 +76,10 @@ func (h *AIWorkloadHandler) setRequestAnnotation(w http.ResponseWriter, r *http.
 
 func (h *AIWorkloadHandler) upgradeAIWorkload(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		TargetVersion string `json:"targetVersion"`
+		TargetVersion   string                                       `json:"targetVersion"`
+		ComponentValues *[]aiplatformv1alpha1.ComponentValueOverride `json:"componentValues,omitempty"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("%w: %v", ErrInvalidInput, err))
 		return
 	}
@@ -98,9 +102,75 @@ func (h *AIWorkloadHandler) upgradeAIWorkload(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
-	if wl := h.setRequestAnnotation(w, r, upgradeRequestAnnotation, newNonce()+"|"+body.TargetVersion); wl != nil {
-		writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted", "targetVersion": body.TargetVersion})
+	if body.ComponentValues == nil {
+		if wl := h.setRequestAnnotation(w, r, upgradeRequestAnnotation, newNonce()+"|"+body.TargetVersion); wl == nil {
+			return
+		}
+	} else {
+		if wl.Spec.Source.SourceType != aiplatformv1alpha1.AIWorkloadSourceBlueprint || wl.Spec.Source.Blueprint == nil {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("%w: upgrades require a Blueprint workload", ErrInvalidInput))
+			return
+		}
+		candidate := wl.DeepCopy()
+		candidate.Spec.Source.Blueprint.Version = body.TargetVersion
+		candidate.Spec.ComponentValues = *body.ComponentValues
+		var target aiplatformv1alpha1.Blueprint
+		if err := h.client.Get(r.Context(), client.ObjectKey{Name: naming.BlueprintCRName(candidate.Spec.Source.Blueprint.Name, body.TargetVersion)}, &target); err != nil {
+			if errors.IsNotFound(err) {
+				writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("%w: target Blueprint not found", ErrInvalidInput))
+			} else {
+				writeError(w, http.StatusInternalServerError, err)
+			}
+			return
+		}
+		known, err := h.validateBlueprintComponentValues(r.Context(), candidate.Spec)
+		if err != nil {
+			status := http.StatusUnprocessableEntity
+			if !stderrors.Is(err, ErrInvalidInput) {
+				status = http.StatusInternalServerError
+			}
+			writeError(w, status, err)
+			return
+		}
+		if len(wl.Status.ResolvedValues) > 0 {
+			violations, err := lockedValueViolations(target, wl.Status.ResolvedValues, candidate.Spec)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, fmt.Errorf("%w: %v", ErrInvalidInput, err))
+				return
+			}
+			if len(violations) > 0 {
+				writeError(w, http.StatusBadRequest, fmt.Errorf("%w: %s", ErrInvalidInput, strings.Join(violations, "; ")))
+				return
+			}
+		}
+		if !h.requireAdvancedCustomization(w, r, &wl.Spec, candidate.Spec, known) {
+			return
+		}
+		base := wl.DeepCopy()
+		wl.Spec.ComponentValues = candidate.Spec.ComponentValues
+		if wl.Annotations == nil {
+			wl.Annotations = map[string]string{}
+		}
+		// Triggers are consumed before rendering. Commit values and the trigger
+		// together, but leave the version/journal transition to the controller.
+		wl.Annotations[upgradeRequestAnnotation] = newNonce() + "|" + body.TargetVersion
+		err = writeWithCRDGuard(wl, func(obj *aiplatformv1alpha1.AIWorkload, dryRun bool) error {
+			opts := []client.PatchOption{}
+			if dryRun {
+				opts = append(opts, client.DryRunAll)
+			}
+			return h.client.Patch(r.Context(), obj, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}), opts...)
+		})
+		if err != nil {
+			if errors.IsConflict(err) {
+				writeError(w, http.StatusConflict, fmt.Errorf("%w: deployment changed; reload before upgrading", ErrConflict))
+			} else {
+				writeError(w, http.StatusInternalServerError, err)
+			}
+			return
+		}
 	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted", "targetVersion": body.TargetVersion})
 }
 
 // getActionWorkload fetches the path's workload, or writes the HTTP error itself and returns nil.
@@ -111,7 +181,7 @@ func (h *AIWorkloadHandler) getActionWorkload(w http.ResponseWriter, r *http.Req
 		return nil
 	}
 	wl := &aiplatformv1alpha1.AIWorkload{}
-	if err := h.client.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, wl); err != nil {
+	if err := h.storedReader().Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, wl); err != nil {
 		if errors.IsNotFound(err) {
 			writeError(w, http.StatusNotFound, fmt.Errorf("deployment %q not found in namespace %q", name, namespace))
 			return nil

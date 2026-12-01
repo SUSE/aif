@@ -151,6 +151,23 @@ spec:
                       x-kubernetes-validations:
                       - message: set exactly one of files or gitRef
                         rule: has(self.files) != has(self.gitRef)
+                    questions:
+                      description: |-
+                        Questions replaces this chart's questions.yaml in the Blueprint UI.
+                        Omit to use chart questions; an empty questions array selects YAML only.
+                      properties:
+                        questions:
+                          description: Questions contains Rancher question definitions,
+                            including nested subquestions.
+                          items:
+                            additionalProperties:
+                              x-kubernetes-preserve-unknown-fields: true
+                            type: object
+                          type: array
+                      required:
+                      - questions
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
                     releaseName:
                       description: |-
                         ReleaseName optionally pins this component's Helm release name.

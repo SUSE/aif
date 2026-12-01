@@ -47,6 +47,8 @@ const submitting  = ref(false);
 const error       = ref<string | null>(null);
 const blueprint   = ref<Blueprint | null>(null);
 const currentStep = ref(0);
+const configurationVisited = ref(false);
+watch(currentStep, (step) => { if (step >= 2) configurationVisited.value = true; });
 
 const workloadName = ref('');
 const namespace    = ref('');
@@ -197,7 +199,7 @@ function onCancel() {
 const DNS_LABEL = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]$/;
 
 async function onInstall() {
-  if (!blueprint.value) return;
+  if (!blueprint.value || !componentValuesValid.value) return;
 
   if (missingCreds.value.length > 0 && props.mode === 'install') {
     error.value = `Missing credentials for: ${ missingCreds.value.map((c) => CRED_LABELS[c]).join(', ') }. Configure them in Settings before installing.`;
@@ -377,7 +379,8 @@ function onProgressCancel() { showProgressModal.value = false; }
             @update:deploy-type="deployType = $event"
           />
           <BlueprintCustomizeStep
-            v-else-if="currentStep === 2"
+            v-if="configurationVisited"
+            v-show="currentStep === 2"
             :components="blueprint?.spec.components || []"
             :existing-values="initialComponentValues"
             :model-value="componentValues"
@@ -387,10 +390,11 @@ function onProgressCancel() { showProgressModal.value = false; }
             :existing-releases="existingReleases"
             :cluster-names="clusterNames"
             :advanced-editable="advancedEditable"
+            :target-namespace="namespace"
             @update:model-value="componentValues = $event"
             @update:valid="componentValuesValid = $event"
           />
-          <div v-else-if="currentStep === 3">
+          <div v-if="currentStep === 3">
             <Banner
               v-if="missingCreds.length"
               color="error"
@@ -433,7 +437,7 @@ function onProgressCancel() { showProgressModal.value = false; }
         <button
           v-else
           class="btn role-primary"
-          :disabled="submitting || clusters.length === 0 || (missingCreds.length > 0 && props.mode === 'install')"
+          :disabled="submitting || !componentValuesValid || clusters.length === 0 || (missingCreds.length > 0 && props.mode === 'install')"
           @click="onInstall"
         >
           <i v-if="submitting" class="icon icon-spinner icon-spin mr-5" />

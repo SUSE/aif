@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import type { VueWrapper } from '@vue/test-utils';
-import type { App } from 'vue';
+import type { App, SetupContext } from 'vue';
 import { Banner } from '@components/Banner';
 import BlueprintCreateWizard from '../BlueprintCreateWizard.vue';
 import { createBlueprint } from '../../../utils/blueprint-api';
@@ -31,7 +31,8 @@ vi.mock('../../../services/rancher-apps', () => ({
 vi.mock('../wizard/BlueprintConfigStep.vue', () => ({
   __esModule: true,
   default:    {
-    name: 'ConfigStub', props: ['components'], emits: ['update:components'], template: '<div />',
+    name: 'ConfigStub', props: ['components'], emits: ['update:components', 'update:valid'], template: '<div />',
+    setup(_props: unknown, { emit }: SetupContext) { emit('update:valid', true); },
   },
 }));
 vi.mock('../wizard/BlueprintReviewCreateStep.vue', () => ({ __esModule: true, default: { name: 'ReviewStub', props: ['form', 'isEdit'], template: '<div />' } }));

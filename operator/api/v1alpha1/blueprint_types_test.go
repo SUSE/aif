@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -164,5 +165,49 @@ func TestComponentValuesFrom_CEL(t *testing.T) {
 				t.Fatalf("want rejection %q, got %v", msg, errs)
 			}
 		})
+	}
+}
+
+func TestBlueprintQuestionsRoundTripAndDeepCopy(t *testing.T) {
+	raw := `{"questions":{"questions":[{"variable":"gpu.enabled","type":"boolean","default":false,"subquestions":[{"variable":"gpu.count","default":1,"custom":{"options":["a","b"]}}]}],"rancher_min_version":"2.10.0"}}`
+	var component BlueprintComponent
+	if err := json.Unmarshal([]byte(raw), &component); err != nil {
+		t.Fatal(err)
+	}
+	copy := component.DeepCopy()
+	copy.Questions.Questions[0]["default"].Raw[0] = 't'
+	if string(component.Questions.Questions[0]["default"].Raw) != "false" {
+		t.Fatal("deep copy shared question data")
+	}
+	got, err := json.Marshal(component)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after map[string]any
+	if err := json.Unmarshal([]byte(raw), &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(got, &after); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before["questions"], after["questions"]) {
+		t.Fatalf("question document changed: %s", got)
+	}
+}
+
+func TestBlueprintQuestionsInvalidDocuments(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"questions":null}`, `{"questions":{}}`, `{"questions":[null]}`, `{"questions":["wrong"]}`} {
+		var questions BlueprintQuestions
+		if err := json.Unmarshal([]byte(raw), &questions); err == nil {
+			t.Errorf("accepted invalid document %s", raw)
+		}
+	}
+	var component BlueprintComponent
+	if err := json.Unmarshal([]byte(`{"questions":{"questions":[]}}`), &component); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(component)
+	if err != nil || component.Questions == nil || !jsonHasKey(data, "questions") {
+		t.Fatalf("explicit empty document lost: %s, %v", data, err)
 	}
 }

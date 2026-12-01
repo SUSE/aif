@@ -29,7 +29,13 @@
         <i :class="['icon', expandedPanels.has(idx) ? 'icon-chevron-up' : 'icon-chevron-down']" />
       </div>
 
-      <div v-if="expandedPanels.has(idx)" class="accordion-body">
+      <div v-show="expandedPanels.has(idx)" class="accordion-body">
+        <Banner v-if="loadErrors[comp.chartName]" color="warning">
+          {{ t('suseai.wizard.questions.loadFailed', 'Chart questions could not be loaded. You can edit YAML or retry loading the chart metadata.') }}
+          <button type="button" class="btn btn-sm role-secondary" @click="loadChartInfo(comp.chartName, comp.chartRepo, comp.chartVersion)">
+            {{ t('suseai.wizard.questions.retry', 'Retry') }}
+          </button>
+        </Banner>
         <Tabbed
           default-tab="values"
           :use-hash="false"
@@ -48,14 +54,16 @@
               :chart-version="comp.chartVersion"
               :loading-values="!!loadingMap[comp.chartName]"
               :version-dirty="false"
-              :has-questions="!!(versionInfoMap[comp.chartName]?.questions)"
-              :questions-source="versionInfoMap[comp.chartName] || null"
+              :has-questions="!!sources[comp.chartName]?.questions?.questions?.length"
+              :questions-source="sources[comp.chartName]"
               :questions-loading="!!questionsLoadingMap[comp.chartName]"
               :ignore-variables="[]"
-              :target-namespace="''"
+              :target-namespace="comp.targetNamespace || ''"
               mode="install"
               :in-store="'cluster'"
+              initialize-defaults
               @update:values="onValuesUpdate(comp.chartName, $event)"
+              @update:valid="validity[comp.chartName] = $event"
               @load-defaults="reloadDefaults(comp.chartName, comp.chartRepo, comp.chartVersion)"
               @values-edited="() => onValuesUpdate(comp.chartName, compValues[comp.chartName] || {})"
             />
@@ -108,7 +116,7 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, computed, getCurrentInstance } from 'vue';
+import { ref, computed, watch, getCurrentInstance } from 'vue';
 import { useT } from '../../../composables/useT';
 import yaml from 'js-yaml';
 import { Banner } from '@components/Banner';
@@ -116,6 +124,7 @@ import { BadgeState } from '@components/BadgeState';
 import LabeledSelect from '@shell/components/form/LabeledSelect';
 import Tabbed from '@shell/components/Tabbed';
 import Tab from '@shell/components/Tabbed/Tab';
+import { isPlainObject } from 'lodash';
 import ValuesStep from './ValuesStep.vue';
 import KustomizeOverlayEditor from './KustomizeOverlayEditor.vue';
 import ValuesFromEditor from './ValuesFromEditor.vue';
@@ -123,10 +132,12 @@ import { fetchChartDefaultValues, listGitClusterRepoNames } from '../../../servi
 import { validateDependsOn } from '../../../validators/blueprint';
 import { validateComponentsValuesFrom, valuesFromErrorMessage } from '../../../utils/values-from';
 import type { BlueprintComponent, ComponentKustomize, ComponentValuesFrom } from '../../../types/blueprint-types';
+import { componentQuestionSource } from '../../../utils/blueprint-questions';
 
 interface Props { components: BlueprintComponent[] }
 interface Emits {
   (e: 'update:components', v: BlueprintComponent[]): void;
+  (e: 'update:valid', v: boolean): void;
 }
 
 const props = defineProps<Props>();
@@ -166,6 +177,13 @@ const loadingMap        = ref<Record<string, boolean>>({});
 const questionsLoadingMap = ref<Record<string, boolean>>({});
 const versionInfoMap    = ref<Record<string, any>>({});
 const valuesKeys        = ref<Record<string, number>>({});
+const loadErrors = ref<Record<string, boolean>>({});
+const validity = ref<Record<string, boolean>>({});
+const sources = computed(() => Object.fromEntries(props.components.map((component) => [
+  component.chartName, componentQuestionSource(component, versionInfoMap.value[component.chartName]),
+])));
+watch(() => props.components.every((component) => !loadingMap.value[component.chartName] && validity.value[component.chartName] === true),
+  (valid) => emit('update:valid', valid), { immediate: true });
 
 const compValues = ref<Record<string, Record<string, any>>>(
   Object.fromEntries(props.components.map(c => [c.chartName, { ...(c.values || {}) }]))
@@ -196,10 +214,10 @@ function onKustomizeUpdate(chartName: string, kustomize: ComponentKustomize | un
   emitComponents();
 }
 
-// Load info for the first panel on mount.
-if (props.components.length > 0) {
-  const first = props.components[0];
-  loadChartInfo(first.chartName, first.chartRepo, first.chartVersion);
+for (const component of props.components) {
+  if (component.questions === undefined || !component.values) {
+    loadChartInfo(component.chartName, component.chartRepo, component.chartVersion);
+  }
 }
 
 function togglePanel(idx: number) {
@@ -208,16 +226,13 @@ function togglePanel(idx: number) {
     next.delete(idx);
   } else {
     next.add(idx);
-    const comp = props.components[idx];
-    if (comp && !versionInfoMap.value[comp.chartName]) {
-      loadChartInfo(comp.chartName, comp.chartRepo, comp.chartVersion);
-    }
   }
   expandedPanels.value = next;
 }
 
 async function loadChartInfo(chartName: string, chartRepo: string, chartVersion: string) {
   if (loadingMap.value[chartName]) return;
+  loadErrors.value[chartName] = false;
 
   loadingMap.value        = { ...loadingMap.value,        [chartName]: true };
   questionsLoadingMap.value = { ...questionsLoadingMap.value, [chartName]: true };
@@ -237,7 +252,9 @@ async function loadChartInfo(chartName: string, chartRepo: string, chartVersion:
     if (!Object.keys(compValues.value[chartName] || {}).length) {
       await applyDefaults(chartName, chartRepo, chartVersion, info);
     }
-  } catch {
+  } catch (error) {
+    console.warn('[SUSE-AI] Chart defaults/questions could not be loaded:', chartName, error instanceof Error ? error.message : 'request failed');
+    loadErrors.value[chartName] = true;
     questionsLoadingMap.value = { ...questionsLoadingMap.value, [chartName]: false };
   } finally {
     loadingMap.value = { ...loadingMap.value, [chartName]: false };
@@ -251,6 +268,10 @@ async function reloadDefaults(chartName: string, chartRepo: string, chartVersion
   try {
     const info = versionInfoMap.value[chartName];
     await applyDefaults(chartName, chartRepo, chartVersion, info);
+    loadErrors.value[chartName] = false;
+  } catch (error) {
+    console.warn('[SUSE-AI] Chart defaults could not be loaded:', chartName, error instanceof Error ? error.message : 'request failed');
+    loadErrors.value[chartName] = true;
   } finally {
     loadingMap.value = { ...loadingMap.value, [chartName]: false };
   }
@@ -267,19 +288,21 @@ async function applyDefaults(
   if (info?.values && Object.keys(info.values).length) {
     parsed = JSON.parse(JSON.stringify(info.values));
   } else {
-    try {
-      const raw = await fetchChartDefaultValues(store, 'local', chartRepo, chartName, chartVersion);
-      if (raw?.trim()) {
-        parsed = (yaml.load(raw) as Record<string, any>) || {};
+    const raw = await fetchChartDefaultValues(store, 'local', chartRepo, chartName, chartVersion);
+    if (raw?.trim()) {
+      let value: unknown;
+      try {
+        value = yaml.load(raw);
+      } catch {
+        throw new Error('Chart defaults are invalid YAML');
       }
-    } catch { /* leave empty */ }
+      if (!isPlainObject(value)) throw new Error('Chart defaults must be a YAML mapping');
+      parsed = value as Record<string, unknown>;
+    }
   }
-
-  if (Object.keys(parsed).length) {
-    compValues.value = { ...compValues.value, [chartName]: parsed };
-    valuesKeys.value = { ...valuesKeys.value, [chartName]: (valuesKeys.value[chartName] || 0) + 1 };
-    emitComponents();
-  }
+  compValues.value = { ...compValues.value, [chartName]: parsed };
+  valuesKeys.value = { ...valuesKeys.value, [chartName]: (valuesKeys.value[chartName] || 0) + 1 };
+  emitComponents();
 }
 
 function onValuesUpdate(chartName: string, newValues: Record<string, any>) {

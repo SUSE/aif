@@ -20,6 +20,19 @@ export interface ComponentValuesFrom {
   secretKeyRef?:    ValuesFromKeyRef;
 }
 
+export interface BlueprintQuestion {
+  variable: string;
+  type?: string;
+  default?: unknown;
+  subquestions?: BlueprintQuestion[];
+  [key: string]: unknown;
+}
+
+export interface BlueprintQuestions {
+  questions: BlueprintQuestion[];
+  [key: string]: unknown;
+}
+
 export interface BlueprintComponent {
   chartRepo:        string;
   chartName:        string;
@@ -27,6 +40,7 @@ export interface BlueprintComponent {
   vendor?:          BlueprintComponentVendor;
   additionalPullSecretVendors?: BlueprintComponentVendor[];
   values?:          Record<string, any>;
+  questions?:       BlueprintQuestions;
   targetNamespace?: string;
   releaseName?:     string;
   kustomize?:       ComponentKustomize;

@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { ref, computed, onMounted, onUnmounted, reactive, getCurrentInstance } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted, reactive, getCurrentInstance } from 'vue';
 import { Banner } from '@components/Banner';
 import LabeledSelect from '@shell/components/form/LabeledSelect';
 import AppModal from '@shell/components/AppModal';
@@ -17,7 +17,9 @@ import {
 } from '../utils/workload-status';
 import OperatorErrorBanner from '../components/OperatorErrorBanner.vue';
 import AIWorkloadDetailPanel from '../components/AIWorkloadDetailPanel.vue';
-import type { AIWorkload } from '../types/aiworkload-types';
+import type { AIWorkload, ComponentValueOverride } from '../types/aiworkload-types';
+import BlueprintCustomizeStep from './components/wizard/BlueprintCustomizeStep.vue';
+import BlueprintInstallReviewStep from './components/wizard/BlueprintInstallReviewStep.vue';
 import type { Blueprint } from '../types/blueprint-types';
 import { PRODUCT } from '../config/suseai';
 import ClusterChips from '../formatters/ClusterChips.vue';
@@ -103,6 +105,28 @@ const upgradeModal = reactive({
   workload:      null as AIWorkload | null,
   selectedVersion: '',
   upgrading:     false,
+  step: 'configure' as 'configure' | 'review',
+  values: [] as ComponentValueOverride[],
+  valid: false,
+});
+const upgradeBlueprint = computed(() => upgradeModal.workload
+  ? findBlueprint(blueprints.value, upgradeModal.workload.spec.source.blueprint?.name || '', upgradeModal.selectedVersion)
+  : null);
+const removedUpgradeComponents = computed(() => {
+  const targetNames = new Set(upgradeBlueprint.value?.spec.components.map((component) => component.chartName));
+  const workload = upgradeModal.workload;
+  const current = workload && findBlueprint(blueprints.value, workload.spec.source.blueprint?.name || '', workload.spec.source.blueprint?.version || '');
+  const previousNames = new Set([
+    ...(current?.spec.components || []).map((component) => component.chartName),
+    ...(workload?.spec.componentValues || []).map((override) => override.componentName),
+  ]);
+  return [...previousNames].filter((name) => !targetNames.has(name));
+});
+watch(() => [upgradeModal.selectedVersion, upgradeModal.show], () => {
+  upgradeModal.step = 'configure';
+  upgradeModal.valid = false;
+  const names = new Set(upgradeBlueprint.value?.spec.components.map((component) => component.chartName));
+  upgradeModal.values = (upgradeModal.workload?.spec.componentValues || []).filter((override) => names.has(override.componentName));
 });
 
 // ── Rollback confirmation modal ─────────────────────────────────────────────────
@@ -357,21 +381,21 @@ function openUpgradeModal(w: AIWorkload) {
   upgradeModal.workload         = w;
   upgradeModal.selectedVersion  = w.spec.source.blueprint?.version || '';
   upgradeModal.upgrading        = false;
+  upgradeError.value            = null;
   upgradeModal.show             = true;
 }
 
 async function executeUpgrade() {
-  if (!upgradeModal.workload) return;
+  if (!upgradeModal.workload || !upgradeBlueprint.value || !upgradeModal.valid || upgradeTargetBlocked.value || upgradeModal.step !== 'review') return;
   upgradeError.value = null;
   const w = upgradeModal.workload;
   upgradeModal.upgrading = true;
   try {
-    await upgradeAIWorkload(w.metadata.namespace, w.metadata.name, upgradeModal.selectedVersion);
+    await upgradeAIWorkload(w.metadata.namespace, w.metadata.name, upgradeModal.selectedVersion, upgradeModal.values);
     upgradeModal.show = false;
     await refresh();
   } catch (e: any) {
     upgradeError.value = operatorErrorMessage(e, t);
-    upgradeModal.show = false;
   } finally {
     upgradeModal.upgrading = false;
   }
@@ -712,9 +736,10 @@ async function doRetry(w: AIWorkload) {
     </AppModal>
 
     <!-- Blueprint upgrade modal -->
-    <AppModal v-if="upgradeModal.show" :click-to-close="true" :width="480" @close="upgradeModal.show = false">
+    <AppModal v-if="upgradeModal.show" :click-to-close="!upgradeModal.upgrading" :width="960" @close="upgradeModal.show = false">
       <div class="modal-body">
-        <h3>Upgrade Blueprint Workload</h3>
+        <h3>{{ t('suseai.wizard.questions.upgradeTitle', 'Upgrade Blueprint Workload') }}</h3>
+        <Banner v-if="upgradeError" color="error">{{ upgradeError }}</Banner>
         <p>
           <strong>{{ upgradeModal.workload?.spec.displayName }}</strong>
         </p>
@@ -730,8 +755,41 @@ async function doRetry(w: AIWorkload) {
             label="Target version"
             :options="upgradeVersionSelectOptions"
             :clearable="false"
+            :disabled="upgradeModal.upgrading"
           />
         </div>
+
+        <Banner v-if="!upgradeBlueprint" color="error">
+          {{ t('suseai.wizard.questions.targetUnavailable', 'The target Blueprint is unavailable. Reload the catalog before upgrading.') }}
+        </Banner>
+        <Banner v-if="removedUpgradeComponents.length" color="warning">
+          {{ t('suseai.wizard.questions.removedComponents', 'These components and their overrides are removed in the target version:') }}
+          {{ removedUpgradeComponents.join(', ') }}
+        </Banner>
+        <BlueprintCustomizeStep
+          v-if="upgradeBlueprint"
+          v-show="upgradeModal.step === 'configure'"
+          :key="upgradeBlueprint.metadata.name"
+          :components="upgradeBlueprint.spec.components"
+          :model-value="upgradeModal.values"
+          :target-namespace="upgradeModal.workload?.spec.targetNamespace || ''"
+          :running-components="upgradeModal.workload?.status?.componentStatuses?.map((status) => status.componentName) || []"
+          mode="manage"
+          @update:model-value="upgradeModal.values = $event"
+          @update:valid="upgradeModal.valid = $event"
+        />
+        <BlueprintInstallReviewStep
+          v-if="upgradeBlueprint && upgradeModal.workload && upgradeModal.step === 'review'"
+          :workload-name="upgradeModal.workload.metadata.name"
+          :namespace="upgradeModal.workload.spec.targetNamespace"
+          :display-name="upgradeBlueprint.spec.displayName"
+          :version="upgradeModal.selectedVersion"
+          :component-count="upgradeBlueprint.spec.components.length"
+          :deploy-type="upgradeModal.workload.spec.deployStrategy || 'FleetBundle'"
+          :clusters="upgradeModal.workload.spec.targetClusters || []"
+          :components="upgradeBlueprint.spec.components"
+          :component-values="upgradeModal.values"
+        />
 
         <p class="text-muted modal-note">
           This upgrades the deployed release only. It does not run data migrations, CRD
@@ -741,11 +799,18 @@ async function doRetry(w: AIWorkload) {
         </p>
 
         <div class="modal-buttons">
-          <button class="btn role-secondary" @click="upgradeModal.show = false" type="button">Cancel</button>
+          <button class="btn role-secondary" :disabled="upgradeModal.upgrading" @click="upgradeModal.show = false" type="button">Cancel</button>
+          <button v-if="upgradeModal.step === 'review'" class="btn role-secondary" :disabled="upgradeModal.upgrading" @click="upgradeModal.step = 'configure'" type="button">
+            {{ t('suseai.wizard.questions.back', 'Back') }}
+          </button>
+          <button v-if="upgradeModal.step === 'configure'" class="btn role-primary" :disabled="!upgradeModal.valid || !upgradeBlueprint || upgradeTargetBlocked" @click="upgradeModal.step = 'review'" type="button">
+            {{ t('suseai.wizard.steps.review', 'Review') }}
+          </button>
           <button
+            v-else
             class="btn role-primary"
             @click="executeUpgrade"
-            :disabled="upgradeModal.upgrading || upgradeTargetBlocked || (upgradeModal.selectedVersion === upgradeModal.workload?.spec.source.blueprint?.version && upgradeModal.workload?.status?.phase === 'Running')"
+            :disabled="upgradeModal.upgrading || upgradeTargetBlocked || !upgradeModal.valid || !upgradeBlueprint || (upgradeModal.selectedVersion === upgradeModal.workload?.spec.source.blueprint?.version && upgradeModal.workload?.status?.phase === 'Running')"
             type="button"
           >
             <i v-if="upgradeModal.upgrading" class="icon icon-spinner icon-spin" />

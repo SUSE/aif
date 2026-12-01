@@ -100,6 +100,14 @@ describe('buildBlueprintSpec', () => {
 
     expect(buildBlueprintSpec(info, withValuesFrom).components[0].valuesFrom).toEqual([{ secretKeyRef: { name: 'ollama-values' } }]);
   });
+
+  it('retains complete component questions when saving a copied or edited Blueprint', () => {
+    const withQuestions = [{ ...components[0], questions: {
+      questions: [{ variable: 'replicas', type: 'int', custom: { nested: [1, 2] } }],
+      rancher_min_version: '2.10.0',
+    } }];
+    expect(buildBlueprintSpec(info, withQuestions).components[0].questions).toEqual(withQuestions[0].questions);
+  });
 });
 
 function bp(family: string, version: string): Blueprint {
