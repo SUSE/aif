@@ -207,6 +207,7 @@
 
 <script lang="ts" setup>
 import { ref, computed, watch, getCurrentInstance } from 'vue';
+import { isEqual } from 'lodash';
 import { useT } from '../../../composables/useT';
 import { Banner } from '@components/Banner';
 import { Checkbox } from '@components/Form/Checkbox';
@@ -303,6 +304,14 @@ const editedEnabled = ref<Record<string, boolean>>({ ...initialFormState.enabled
 const blueprintDependsOn = computed(() => seedComponentDependsOn(props.components, []));
 const editedDependsOn = ref<Record<string, string[]>>({ ...initialFormState.dependsOn });
 const editedKustomize = ref<Record<string, ComponentKustomize | undefined>>({ ...initialFormState.kustomize });
+watch(() => props.modelValue, (overrides) => {
+  if (overrides === undefined) return;
+  const updated = resolveInitialFormState(props.components, props.existingValues || [], overrides);
+  if (!isEqual(editedValues.value, updated.values)) editedValues.value = updated.values;
+  if (!isEqual(editedEnabled.value, updated.enabled)) editedEnabled.value = updated.enabled;
+  if (!isEqual(editedDependsOn.value, updated.dependsOn)) editedDependsOn.value = updated.dependsOn;
+  if (!isEqual(editedKustomize.value, updated.kustomize)) editedKustomize.value = updated.kustomize;
+}, { deep: true });
 // Dependencies an existing override names that this Blueprint version no longer
 // has (after an upgrade): shown, and dropped from the overrides emitted below.
 const staleDeps = staleDependsOn(props.components, props.modelValue !== undefined ? props.modelValue : props.existingValues || []);

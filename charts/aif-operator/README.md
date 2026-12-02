@@ -513,6 +513,54 @@ The chart ships a curated set of `Blueprint` CRs as plain YAML data files. A sin
          chartVersion: 1.0.0
    ```
 
+### Blueprint setup questions
+
+An optional `spec.questions` document presents a single **Blueprint Setup**
+form between Target Cluster and per-component Configuration during Install and
+Manage. Each question has a `component` (the component's `chartName`) and a
+`variable` (a Helm values path within that component). For example:
+
+```yaml
+spec:
+  displayName: Example stack
+  version: 1.0.0
+  questions:
+    questions:
+      - component: backend
+        variable: replicaCount
+        label: Backend replicas
+        type: int
+        default: 2
+        required: true
+      - component: frontend
+        variable: service.type
+        label: Frontend service
+        type: enum
+        options: [ClusterIP, LoadBalancer]
+  components:
+    - chartRepo: my-repo
+      chartName: backend
+      chartVersion: 1.0.0
+    - chartRepo: my-repo
+      chartName: frontend
+      chartVersion: 1.0.0
+```
+
+The UI qualifies question variables as `<component>.<variable>` for Rancher's
+form renderer. Conditional `show_if` references in this shared document should
+use that qualified form (for example `backend.replicaCount=2`); each nested
+subquestion must also name its target component. Answers become ordinary
+`AIWorkload.spec.componentValues` overrides, including in Manage mode.
+Configuration remains editable and reflects shared answers when revisited.
+If `spec.questions` is omitted or its array is empty, the wizard has no shared
+step. Invalid or unknown component targets block progression. Define the shared
+document in Blueprint YAML; copy/edit/save-as-new-version preserves it, but the
+Blueprint authoring wizard does not edit question definitions.
+
+As with component questions, put essential defaults in component `values` for
+headless installs; the operator does not evaluate question defaults. Answers
+are stored as regular Helm values, not Secrets.
+
 ### Per-component installation questions
 
 Blueprint authors can embed a Rancher `questions.yaml` document under

@@ -76,6 +76,43 @@ func TestBlueprintComponentTargetNamespaceJSON(t *testing.T) {
 	}
 }
 
+func TestBlueprintSharedQuestionsRoundTrip(t *testing.T) {
+	raw := []byte(`{"displayName":"Example","version":"1.0.0","questions":{"questions":[{"component":"backend","variable":"replicaCount","type":"int","default":2}]},"components":[{"chartRepo":"r","chartName":"backend","chartVersion":"1.0.0"}]}`)
+	var spec BlueprintSpec
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	copy := spec.DeepCopy()
+	copy.Questions.Questions[0]["component"] = apixv1.JSON{Raw: []byte(`"frontend"`)}
+	if string(spec.Questions.Questions[0]["component"].Raw) != `"backend"` {
+		t.Fatal("deep copy mutated original question target")
+	}
+	encoded, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(encoded, &result); err != nil {
+		t.Fatal(err)
+	}
+	question := result["questions"].(map[string]any)["questions"].([]any)[0].(map[string]any)
+	if question["component"] != "backend" || question["default"] != float64(2) {
+		t.Fatalf("shared question lost during round trip: %s", encoded)
+	}
+	crdData, err := os.ReadFile("../../config/crd/bases/ai-factory.suse.com_blueprints.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd apixv1.CustomResourceDefinition
+	if err := yaml.Unmarshal(crdData, &crd); err != nil {
+		t.Fatal(err)
+	}
+	shared := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties["questions"]
+	if shared.XPreserveUnknownFields == nil || !*shared.XPreserveUnknownFields || shared.Properties["questions"].Items == nil {
+		t.Fatal("CRD does not preserve shared question target and renderer metadata")
+	}
+}
+
 func jsonHasKey(b []byte, key string) bool {
 	var m map[string]json.RawMessage
 	_ = json.Unmarshal(b, &m)

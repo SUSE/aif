@@ -427,6 +427,7 @@ suseai:
       invalid: "{label} has an invalid value."
       questionsArray: "Invalid questions metadata: a questions array is required."
       questionsVariables: "Invalid questions metadata: check variable paths, question types, and options."
+      questionsTargets: "Invalid blueprint questions: each question must name an existing component."
       yamlInvalid: "Values must be a valid YAML mapping. Fix the YAML before continuing."
       loadFailed: "Chart questions could not be loaded. You can edit YAML or retry loading the chart metadata."
       retry: "Retry"
@@ -437,6 +438,7 @@ suseai:
     steps:
       basicInfo: Basic Information
       targetCluster: Target Cluster
+      blueprintQuestions: Blueprint Setup
       configuration: Configuration
       selectApps: Select Applications
       review: Review

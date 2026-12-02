@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { componentQuestionSource, questionDocumentError, questionValueErrors, withQuestionDefaults } from '../blueprint-questions';
+import { componentQuestionSource, questionDocumentError, questionValueErrors, sharedQuestionSource, sharedQuestionsError, withQuestionDefaults } from '../blueprint-questions';
 import type { BlueprintComponent } from '../../types/blueprint-types';
 
 const component: BlueprintComponent = {
@@ -8,6 +8,20 @@ const component: BlueprintComponent = {
 };
 
 describe('Blueprint question metadata and defaults', () => {
+  it('qualifies shared questions across components and rejects invalid targets', () => {
+    const components = [component, { chartRepo: 'repo', chartName: 'frontend', chartVersion: '1.0.0' }];
+    const questions = { questions: [
+      { component: 'app', variable: 'enabled', type: 'boolean', default: true, show_subquestion_if: true,
+        subquestions: [{ component: 'frontend', variable: 'replicas', type: 'int', default: 2 }] },
+    ] };
+    const source = sharedQuestionSource(questions, components)!;
+    expect(source.questions?.questions[0].variable).toBe('app.enabled');
+    expect(source.questions?.questions[0].subquestions?.[0].variable).toBe('frontend.replicas');
+    expect(withQuestionDefaults(source, { app: {}, frontend: {} })).toEqual({ app: { enabled: true }, frontend: { replicas: 2 } });
+    expect(questions.questions[0].variable).toBe('enabled');
+    expect(sharedQuestionsError({ questions: [{ component: 'missing', variable: 'enabled' }] }, components)).toBe('questionsTargets');
+    expect(sharedQuestionsError({ questions: [{ component: 'app', variable: '__proto__.polluted' }] }, components)).toBe('questionsVariables');
+  });
   it('clones document metadata and uses Blueprint defaults for conditional resets', () => {
     const source = componentQuestionSource(component, { questions: { questions: [{ variable: 'upstream' }] } })!;
     expect(source.questions).toEqual(component.questions);

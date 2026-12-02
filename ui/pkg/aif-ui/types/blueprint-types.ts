@@ -22,6 +22,7 @@ export interface ComponentValuesFrom {
 
 export interface BlueprintQuestion {
   variable: string;
+  component?: string;
   type?: string;
   default?: unknown;
   subquestions?: BlueprintQuestion[];
@@ -64,6 +65,7 @@ export interface BlueprintSpec {
   source?:      BlueprintOrigin;
   deprecated?:  boolean;
   rollback?:    'Allowed' | 'Disabled';
+  questions?:   BlueprintQuestions;
   components:   BlueprintComponent[];
 }
 

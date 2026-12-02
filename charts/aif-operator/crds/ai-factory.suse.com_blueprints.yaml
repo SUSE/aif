@@ -273,6 +273,23 @@ spec:
                 maxLength: 16384
                 pattern: ^(data:image\/(png|gif|jpeg|webp);base64,[A-Za-z0-9+/=]+|https:\/\/[^\s"'<>]+)$
                 type: string
+              questions:
+                description: |-
+                  Questions presents one shared install/manage form. Each question names
+                  its target component (chartName) and a variable path in that chart's values.
+                properties:
+                  questions:
+                    description: Questions contains Rancher question definitions,
+                      including nested subquestions.
+                    items:
+                      additionalProperties:
+                        x-kubernetes-preserve-unknown-fields: true
+                      type: object
+                    type: array
+                required:
+                - questions
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
               rollback:
                 description: |-
                   Rollback set to Disabled blocks rolling back from or to this version, for example

@@ -6,6 +6,7 @@ import { Banner } from '@components/Banner';
 import Loading from '@shell/components/Loading';
 import BlueprintInstallBasicInfoStep from './wizard/BlueprintInstallBasicInfoStep.vue';
 import TargetStep                    from './wizard/TargetStep.vue';
+import BlueprintQuestionsStep        from './wizard/BlueprintQuestionsStep.vue';
 import BlueprintCustomizeStep        from './wizard/BlueprintCustomizeStep.vue';
 import BlueprintInstallReviewStep    from './wizard/BlueprintInstallReviewStep.vue';
 import InstallProgressModal, { type ClusterInstallProgress } from './wizard/InstallProgressModal.vue';
@@ -47,8 +48,12 @@ const submitting  = ref(false);
 const error       = ref<string | null>(null);
 const blueprint   = ref<Blueprint | null>(null);
 const currentStep = ref(0);
+const hasSharedQuestions = computed(() => !!blueprint.value?.spec.questions?.questions?.length);
+const configurationIndex = computed(() => hasSharedQuestions.value ? 3 : 2);
+const reviewIndex = computed(() => configurationIndex.value + 1);
+const sharedQuestionsValid = ref(false);
 const configurationVisited = ref(false);
-watch(currentStep, (step) => { if (step >= 2) configurationVisited.value = true; });
+watch(currentStep, (step) => { if (step >= configurationIndex.value) configurationVisited.value = true; });
 
 const workloadName = ref('');
 const namespace    = ref('');
@@ -114,8 +119,11 @@ const CRED_LABELS: Record<RequiredCredential, string> = {
 const wizardSteps = computed(() => [
   { label: t('suseai.wizard.steps.basicInfo', 'Basic Information'),     ready: true },
   { label: t('suseai.wizard.steps.targetCluster', 'Target Cluster'),    ready: workloadName.value.trim() !== '' && namespace.value !== '' },
-  { label: t('suseai.wizard.steps.configuration', 'Configuration'),     ready: true },
-  { label: t('suseai.wizard.steps.review', 'Review'),                   ready: clusters.value.length > 0 && componentValuesValid.value },
+  ...(hasSharedQuestions.value ? [
+    { label: t('suseai.wizard.steps.blueprintQuestions', 'Blueprint Setup'), ready: true },
+  ] : []),
+  { label: t('suseai.wizard.steps.configuration', 'Configuration'),     ready: !hasSharedQuestions.value || sharedQuestionsValid.value },
+  { label: t('suseai.wizard.steps.review', 'Review'),                   ready: clusters.value.length > 0 && componentValuesValid.value && (!hasSharedQuestions.value || sharedQuestionsValid.value) },
 ]);
 
 const missingCredsLabel = computed(() =>
@@ -187,7 +195,7 @@ async function loadExistingWorkload() {
 }
 
 function nextStep() {
-  if (currentStep.value < 3 && wizardSteps.value[currentStep.value + 1].ready) currentStep.value++;
+  if (currentStep.value < reviewIndex.value && wizardSteps.value[currentStep.value + 1].ready) currentStep.value++;
 }
 function previousStep() {
   if (currentStep.value > 0) currentStep.value--;
@@ -199,7 +207,7 @@ function onCancel() {
 const DNS_LABEL = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]$/;
 
 async function onInstall() {
-  if (!blueprint.value || !componentValuesValid.value) return;
+  if (!blueprint.value || !componentValuesValid.value || (hasSharedQuestions.value && !sharedQuestionsValid.value)) return;
 
   if (missingCreds.value.length > 0 && props.mode === 'install') {
     error.value = `Missing credentials for: ${ missingCreds.value.map((c) => CRED_LABELS[c]).join(', ') }. Configure them in Settings before installing.`;
@@ -378,9 +386,21 @@ function onProgressCancel() { showProgressModal.value = false; }
             @update:clusters="clusters = $event"
             @update:deploy-type="deployType = $event"
           />
+          <BlueprintQuestionsStep
+            v-if="hasSharedQuestions && currentStep >= 2"
+            v-show="currentStep === 2"
+            :questions="blueprint!.spec.questions!"
+            :components="blueprint!.spec.components"
+            :existing-values="initialComponentValues"
+            :model-value="componentValues"
+            :target-namespace="namespace"
+            :mode="props.mode"
+            @update:model-value="componentValues = $event"
+            @update:valid="sharedQuestionsValid = $event"
+          />
           <BlueprintCustomizeStep
             v-if="configurationVisited"
-            v-show="currentStep === 2"
+            v-show="currentStep === configurationIndex"
             :components="blueprint?.spec.components || []"
             :existing-values="initialComponentValues"
             :model-value="componentValues"
@@ -394,7 +414,7 @@ function onProgressCancel() { showProgressModal.value = false; }
             @update:model-value="componentValues = $event"
             @update:valid="componentValuesValid = $event"
           />
-          <div v-if="currentStep === 3">
+          <div v-if="currentStep === reviewIndex">
             <Banner
               v-if="missingCreds.length"
               color="error"
@@ -427,7 +447,7 @@ function onProgressCancel() { showProgressModal.value = false; }
         <div class="flex-spacer" />
         <button class="btn role-secondary mr-10" @click="onCancel">Cancel</button>
         <button
-          v-if="currentStep < 3"
+          v-if="currentStep < reviewIndex"
           class="btn role-primary"
           :disabled="!wizardSteps[currentStep + 1]?.ready"
           @click="nextStep"
@@ -437,7 +457,7 @@ function onProgressCancel() { showProgressModal.value = false; }
         <button
           v-else
           class="btn role-primary"
-          :disabled="submitting || !componentValuesValid || clusters.length === 0 || (missingCreds.length > 0 && props.mode === 'install')"
+          :disabled="submitting || (hasSharedQuestions && !sharedQuestionsValid) || !componentValuesValid || clusters.length === 0 || (missingCreds.length > 0 && props.mode === 'install')"
           @click="onInstall"
         >
           <i v-if="submitting" class="icon icon-spinner icon-spin mr-5" />

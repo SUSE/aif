@@ -18,6 +18,31 @@ export function componentQuestionSource(component: BlueprintComponent, chart?: Q
   return chart ? cloneDeep({ ...chart, values: component.values || {} }) : null;
 }
 
+export function sharedQuestionsError(questions: BlueprintQuestions | undefined, components: BlueprintComponent[]): string | undefined {
+  if (!questions) return undefined;
+  const documentError = questionDocumentError({ questions });
+  if (documentError) return documentError;
+  const names = new Set(components.map((component) => component.chartName));
+  const check = (entries: BlueprintQuestion[]): boolean => entries.every((question) =>
+    typeof question.component === 'string' && names.has(question.component) &&
+    !toPath(question.component).some((part) => ['__proto__', 'prototype', 'constructor'].includes(part)) &&
+    (question.subquestions === undefined || check(question.subquestions)));
+  return check(questions.questions) ? undefined : 'questionsTargets';
+}
+
+export function sharedQuestionSource(questions: BlueprintQuestions, components: BlueprintComponent[]): QuestionSource | null {
+  if (sharedQuestionsError(questions, components)) return null;
+  const qualify = (entries: BlueprintQuestion[]): BlueprintQuestion[] => entries.map((question) => ({
+    ...cloneDeep(question),
+    variable:     `${question.component}.${question.variable}`,
+    subquestions: question.subquestions && qualify(question.subquestions),
+  }));
+  return {
+    questions: { ...cloneDeep(questions), questions: qualify(questions.questions) },
+    values:    Object.fromEntries(components.map((component) => [component.chartName, cloneDeep(component.values || {})])),
+  };
+}
+
 export function questionDocumentError(source: QuestionSource | null): string | undefined {
   if (!source?.questions) return undefined;
   if (!Array.isArray(source.questions.questions)) return 'questionsArray';

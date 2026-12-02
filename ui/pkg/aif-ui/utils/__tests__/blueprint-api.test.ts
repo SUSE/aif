@@ -108,6 +108,13 @@ describe('buildBlueprintSpec', () => {
     } }];
     expect(buildBlueprintSpec(info, withQuestions).components[0].questions).toEqual(withQuestions[0].questions);
   });
+
+  it('preserves shared setup questions when saving a new Blueprint version', () => {
+    const questions = { questions: [{ component: 'ollama', variable: 'replicas', type: 'int', default: 2 }] };
+    const prefill: BlueprintSpec = { displayName: 'Acme RAG', version: '1.0.0', components, questions };
+    expect(buildBlueprintSpec(info, components, prefill).questions).toEqual(questions);
+    expect(JSON.parse(JSON.stringify(buildBlueprintSpec(info, components)))).not.toHaveProperty('questions');
+  });
 });
 
 function bp(family: string, version: string): Blueprint {

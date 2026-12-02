@@ -242,6 +242,10 @@ type BlueprintSpec struct {
 	// when its upgrade migrates data that older versions can't read. Empty means Allowed.
 	// +optional
 	Rollback RollbackPolicy `json:"rollback,omitempty"`
+	// Questions presents one shared install/manage form. Each question names
+	// its target component (chartName) and a variable path in that chart's values.
+	// +optional
+	Questions *BlueprintQuestions `json:"questions,omitempty"`
 	// Components are the Helm charts included in this blueprint. chartName is unique per blueprint.
 	// +kubebuilder:validation:MinItems=1
 	// +listType=map

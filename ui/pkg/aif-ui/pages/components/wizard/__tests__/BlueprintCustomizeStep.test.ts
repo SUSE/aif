@@ -5,6 +5,7 @@ import type { ComponentCustomProperties } from 'vue';
 import yaml from 'js-yaml';
 import BlueprintCustomizeStep from '../BlueprintCustomizeStep.vue';
 import BlueprintConfigStep from '../BlueprintConfigStep.vue';
+import BlueprintQuestionsStep from '../BlueprintQuestionsStep.vue';
 import ValuesStep from '../ValuesStep.vue';
 import { fetchChartDefaultValues } from '../../../../services/rancher-apps';
 import type { BlueprintComponent } from '../../../../types/blueprint-types';
@@ -91,6 +92,55 @@ function submitted(wrapper: ReturnType<typeof mount>): ComponentValueOverride[] 
 const latestValid = (wrapper: ReturnType<typeof mount>) => wrapper.emitted('update:valid')!.at(-1)![0];
 
 describe('Blueprint component questions with the Rancher renderer', () => {
+  it('reflects edits made in the shared setup when returning from component configuration', async () => {
+    const { wrapper } = await setup();
+    await wrapper.setProps({ modelValue: [{ componentName: 'ollama', values: { ingress: { host: 'shared.example.com' } } }] });
+    await flushPromises();
+    expect((wrapper.get('[data-testid="string-input-ingress.host"] input').element as HTMLInputElement).value).toBe('shared.example.com');
+  });
+
+  it('applies shared setup answers to multiple components, preserving existing overrides and later edits', async () => {
+    const frontend: BlueprintComponent = { chartRepo: 'repo', chartName: 'frontend', chartVersion: '1.0.0', values: { service: { type: 'ClusterIP' } } };
+    const existingValues: ComponentValueOverride[] = [{ componentName: 'ollama', enabled: false, values: { ingress: { host: 'old.example.com' } } }];
+    const wrapper = mount(BlueprintQuestionsStep, {
+      props: {
+        questions: { questions: [
+          { component: 'ollama', variable: 'ingress.host', type: 'string', required: true },
+          { component: 'frontend', variable: 'service.type', type: 'string' },
+        ] },
+        components: [component, frontend], existingValues, modelValue: existingValues,
+        mode: 'manage', targetNamespace: 'deployment-ns',
+      },
+      global: mountGlobal(),
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    expect((wrapper.get('[data-testid="string-input-ollama.ingress.host"] input').element as HTMLInputElement).value).toBe('old.example.com');
+    await wrapper.get('[data-testid="string-input-ollama.ingress.host"] input').setValue('new.example.com');
+    await wrapper.get('[data-testid="string-input-frontend.service.type"] input').setValue('LoadBalancer');
+    const overrides = wrapper.emitted('update:modelValue')!.at(-1)![0] as ComponentValueOverride[];
+    expect(overrides).toEqual([
+      { componentName: 'ollama', enabled: false, values: { ingress: { host: 'new.example.com' } } },
+      { componentName: 'frontend', values: { service: { type: 'LoadBalancer' } } },
+    ]);
+    expect(wrapper.emitted('update:valid')!.at(-1)![0]).toBe(true);
+    expect(component.values?.ingress.host).toBe('initial.example.com');
+  });
+
+  it('blocks shared questions that target a missing component', async () => {
+    const wrapper = mount(BlueprintQuestionsStep, {
+      props: {
+        questions: { questions: [{ component: 'missing', variable: 'replicas', type: 'int' }] },
+        components: [component], existingValues: [], modelValue: [], mode: 'install', targetNamespace: 'deployment-ns',
+      },
+      global: mountGlobal(),
+    });
+    wrappers.push(wrapper);
+    expect(wrapper.text()).toContain('suseai.wizard.questions.questionsTargets');
+    expect(wrapper.findComponent(ValuesStep).exists()).toBe(false);
+    expect(wrapper.emitted('update:valid')!.at(-1)![0]).toBe(false);
+  });
+
   it('uses embedded questions without fetching charts and persists in-place edits as minimal overrides', async () => {
     const { wrapper, dispatch } = await setup();
     expect(dispatch).not.toHaveBeenCalled();
