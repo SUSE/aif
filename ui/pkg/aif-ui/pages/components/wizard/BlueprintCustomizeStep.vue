@@ -207,7 +207,7 @@
 
 <script lang="ts" setup>
 import { ref, computed, watch, getCurrentInstance } from 'vue';
-import { isEqual } from 'lodash';
+import { cloneDeep, isEqual } from 'lodash';
 import { useT } from '../../../composables/useT';
 import { Banner } from '@components/Banner';
 import { Checkbox } from '@components/Form/Checkbox';
@@ -307,7 +307,7 @@ const editedKustomize = ref<Record<string, ComponentKustomize | undefined>>({ ..
 watch(() => props.modelValue, (overrides) => {
   if (overrides === undefined) return;
   const updated = resolveInitialFormState(props.components, props.existingValues || [], overrides);
-  if (!isEqual(editedValues.value, updated.values)) editedValues.value = updated.values;
+  if (!isEqual(editedValues.value, updated.values)) editedValues.value = cloneDeep(updated.values);
   if (!isEqual(editedEnabled.value, updated.enabled)) editedEnabled.value = updated.enabled;
   if (!isEqual(editedDependsOn.value, updated.dependsOn)) editedDependsOn.value = updated.dependsOn;
   if (!isEqual(editedKustomize.value, updated.kustomize)) editedKustomize.value = updated.kustomize;

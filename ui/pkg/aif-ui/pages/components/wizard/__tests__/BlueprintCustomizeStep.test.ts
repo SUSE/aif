@@ -75,9 +75,9 @@ function mountGlobal(dispatch = vi.fn()) {
   };
 }
 
-async function setup(components = [component], existingValues: ComponentValueOverride[] = [], dispatch = vi.fn()) {
+async function setup(components = [component], existingValues: ComponentValueOverride[] = [], dispatch = vi.fn(), mode: 'manage' | 'install' = 'manage') {
   const wrapper = mount(BlueprintCustomizeStep, {
-    props: { components, existingValues, mode: 'manage', targetNamespace: 'deployment-ns' },
+    props: { components, existingValues, mode, targetNamespace: 'deployment-ns' },
     global: mountGlobal(dispatch),
   });
   wrappers.push(wrapper);
@@ -97,6 +97,27 @@ describe('Blueprint component questions with the Rancher renderer', () => {
     await wrapper.setProps({ modelValue: [{ componentName: 'ollama', values: { ingress: { host: 'shared.example.com' } } }] });
     await flushPromises();
     expect((wrapper.get('[data-testid="string-input-ingress.host"] input').element as HTMLInputElement).value).toBe('shared.example.com');
+  });
+
+  it('does not mutate blueprint defaults when editing a form after a shared answer changes', async () => {
+    const blueprint: BlueprintComponent = {
+      chartRepo: 'repo', chartName: 'backend', chartVersion: '1.0.0',
+      values: { shared: { host: 'old.example.com' }, nested: { host: 'default.example.com' } },
+      questions: { questions: [
+        { variable: 'shared.host', type: 'string' },
+        { variable: 'nested.host', type: 'string' },
+      ] },
+    };
+    const { wrapper } = await setup([blueprint], [], vi.fn(), 'install');
+    await wrapper.setProps({ modelValue: [{ componentName: 'backend', values: { shared: { host: 'shared.example.com' } } }] });
+    await flushPromises();
+    await wrapper.get('[data-testid="string-input-nested.host"] input').setValue('installed.example.com');
+    await flushPromises();
+    expect(blueprint.values?.nested.host).toBe('default.example.com');
+    expect(submitted(wrapper)).toEqual([{
+      componentName: 'backend',
+      values: { shared: { host: 'shared.example.com' }, nested: { host: 'installed.example.com' } },
+    }]);
   });
 
   it('applies shared setup answers to multiple components, preserving existing overrides and later edits', async () => {
