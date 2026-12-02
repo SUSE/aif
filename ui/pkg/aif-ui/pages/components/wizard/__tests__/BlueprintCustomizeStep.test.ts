@@ -90,11 +90,16 @@ function submitted(wrapper: ReturnType<typeof mount>): ComponentValueOverride[] 
   return events[events.length - 1][0] as ComponentValueOverride[];
 }
 const latestValid = (wrapper: ReturnType<typeof mount>) => wrapper.emitted('update:valid')!.at(-1)![0];
+// The extension build type-checks .vue imports through a shim that drops the
+// component's declared props, so give setProps the one prop these tests change.
+function setModelValue(wrapper: ReturnType<typeof mount>, modelValue: ComponentValueOverride[]) {
+  return (wrapper as unknown as { setProps(props: { modelValue: ComponentValueOverride[] }): Promise<void> }).setProps({ modelValue });
+}
 
 describe('Blueprint component questions with the Rancher renderer', () => {
   it('reflects edits made in the shared setup when returning from component configuration', async () => {
     const { wrapper } = await setup();
-    await wrapper.setProps({ modelValue: [{ componentName: 'ollama', values: { ingress: { host: 'shared.example.com' } } }] });
+    await setModelValue(wrapper, [{ componentName: 'ollama', values: { ingress: { host: 'shared.example.com' } } }]);
     await flushPromises();
     expect((wrapper.get('[data-testid="string-input-ingress.host"] input').element as HTMLInputElement).value).toBe('shared.example.com');
   });
@@ -109,7 +114,7 @@ describe('Blueprint component questions with the Rancher renderer', () => {
       ] },
     };
     const { wrapper } = await setup([blueprint], [], vi.fn(), 'install');
-    await wrapper.setProps({ modelValue: [{ componentName: 'backend', values: { shared: { host: 'shared.example.com' } } }] });
+    await setModelValue(wrapper, [{ componentName: 'backend', values: { shared: { host: 'shared.example.com' } } }]);
     await flushPromises();
     await wrapper.get('[data-testid="string-input-nested.host"] input').setValue('installed.example.com');
     await flushPromises();
