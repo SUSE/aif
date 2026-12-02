@@ -1,0 +1,175 @@
+name: Build fork for Rancher testing
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      owner: ${{ steps.version.outputs.owner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Calculate test version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=$(node -p "require('./ui/package.json').version")
+          plugin=$(node -p "require('./ui/pkg/aif-ui/package.json').version")
+          if [[ "$base" != "$plugin" || ! "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::UI package versions must match and be semver"
+            exit 1
+          fi
+          if [[ "$base" == *-* ]]; then
+            version="${base}.fork.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
+          else
+            version="${base}-fork.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+  operator-image:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build and push operator
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: operator
+          file: build/Dockerfile.operator
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ghcr.io/${{ needs.prepare.outputs.owner }}/aif-operator:${{ needs.prepare.outputs.version }}
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.version }}
+            COMMIT=${{ github.sha }}
+
+  ui-image:
+    needs: prepare
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      OWNER: ${{ needs.prepare.outputs.owner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: yarn
+          cache-dependency-path: ui/
+      - name: Build extension image
+        working-directory: ui
+        run: |
+          set -euo pipefail
+          corepack enable
+          yarn install --frozen-lockfile --ignore-engines
+          npm pkg set "version=$VERSION"
+          npm pkg set "version=$VERSION" --prefix pkg/aif-ui
+          yarn publish-pkgs -c -i '' -r ghcr.io -o "$OWNER" -t "aif-ui-$VERSION"
+      - name: Rebase onto patched BCI and push
+        run: |
+          set -euo pipefail
+          image="ghcr.io/$OWNER/aif-ui"
+          docker build -f build/Dockerfile.ui --build-arg "BASE=$image:$VERSION" \
+            -t "$image:$VERSION-${{ matrix.arch }}" .
+          docker push "$image:$VERSION-${{ matrix.arch }}"
+
+  charts:
+    needs: [prepare, operator-image, ui-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      OWNER: ${{ needs.prepare.outputs.owner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish multi-arch UI image
+        run: |
+          set -euo pipefail
+          image="ghcr.io/$OWNER/aif-ui"
+          docker buildx imagetools create -t "$image:$VERSION" \
+            "$image:$VERSION-amd64" "$image:$VERSION-arm64"
+      - name: Package fork charts
+        run: |
+          set -euo pipefail
+          operator="ghcr.io/$OWNER/aif-operator:$VERSION"
+          ui="ghcr.io/$OWNER/aif-ui:$VERSION"
+          kubectl_image=$(yq -r '.crds.image | .registry + "/" + .repository + ":" + .tag' charts/aif-operator/values.yaml)
+          export operator ui kubectl_image
+          yq -i '
+            .version = strenv(VERSION) |
+            .appVersion = strenv(VERSION) |
+            .annotations."helm.sh/images" =
+              "- image: " + strenv(operator) + "\n  name: aif-operator" +
+              "\n- image: " + strenv(ui) + "\n  name: aif-ui" +
+              "\n- image: " + strenv(kubectl_image) + "\n  name: kubectl\n"
+          ' charts/aif-operator/Chart.yaml
+          yq -i '
+            .manager.image.repository = strenv(OWNER) + "/aif-operator" |
+            .manager.image.tag = strenv(VERSION) |
+            .aiExtension.source.helm.chartURL = "oci://ghcr.io/" + strenv(OWNER) + "/chart/aif-ui" |
+            .aiExtension.source.helm.version = strenv(VERSION) |
+            .aiExtension.extension.version = strenv(VERSION)
+          ' charts/aif-operator/values.yaml
+          yq -i '
+            .version = strenv(VERSION) |
+            .appVersion = strenv(VERSION) |
+            .annotations."helm.sh/images" = "- image: " + strenv(ui) + "\n  name: aif-ui\n"
+          ' charts/aif-ui/Chart.yaml
+          yq -i '.image.repository = strenv(OWNER) + "/aif-ui" | .image.tag = strenv(VERSION)' charts/aif-ui/values.yaml
+
+          helm lint charts/aif-operator charts/aif-ui
+          helm package charts/aif-ui --destination .
+          helm package charts/aif-operator --destination .
+          helm push "aif-ui-$VERSION.tgz" "oci://ghcr.io/$OWNER/chart"
+          helm push "aif-operator-$VERSION.tgz" "oci://ghcr.io/$OWNER/chart"
+      - name: Rancher install instructions
+        run: |
+          {
+            echo "### Fork test build"
+            echo "Version: \`$VERSION\`"
+            echo "Install the operator chart (it points to the fork's operator and UI artifacts):"
+            echo '```sh'
+            echo "helm upgrade --install aif-operator oci://ghcr.io/$OWNER/chart/aif-operator \\"
+            echo "  --namespace aif-operator --create-namespace --version $VERSION"
+            echo '```'
+            echo "Make both GHCR images and charts public before installing, or configure pull credentials."
+          } >> "$GITHUB_STEP_SUMMARY"

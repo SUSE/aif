@@ -8,6 +8,7 @@ on:
       - '.github/workflows/release-prepare.yml'
       - '.github/workflows/release-aif-operator.yml'
       - '.github/workflows/release-aif-extension.yml'
+      - '.github/workflows/build-fork.yml'
 
 permissions:
   contents: read

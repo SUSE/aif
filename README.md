@@ -56,6 +56,40 @@ From the `ui/` directory:
 yarn build-pkg aif-ui --mode production
 ```
 
+## Testing a fork in Rancher
+
+Run **Actions > Build fork for Rancher testing > Run workflow** on the branch
+you want to test. The workflow builds the operator and UI catalog images for
+amd64 and arm64, then publishes both OCI Helm charts to the fork's GHCR
+namespace. It gives each run a distinct version based on the UI package version
+and the GitHub run ID/attempt; no release tags or source version changes are
+required. The run summary contains the exact version and install command.
+
+The fork's GitHub Actions settings must permit publishing packages with
+`GITHUB_TOKEN`. Make the four GHCR packages public (`aif-operator`, `aif-ui`,
+`chart/aif-operator`, `chart/aif-ui`) before using them without credentials.
+GHCR packages are often private when first created; a public GitHub repository
+does not automatically make its packages public.
+
+To install on a test Rancher cluster (replace `<owner>` and `<version>` with
+the run summary's values):
+
+```bash
+helm upgrade --install aif-operator \
+  oci://ghcr.io/<owner>/chart/aif-operator \
+  --namespace aif-operator --create-namespace --version <version>
+```
+
+The fork operator chart defaults to the same run's fork operator image and UI
+chart; the UI chart defaults to the fork UI image. The operator creates the
+`InstallAIExtension` resource and installs the UI extension in Rancher. For an
+upgrade from a previous test build, use `--reset-then-reuse-values` (Helm 3.14+)
+to avoid retaining old pinned image and UI versions. If you have explicitly
+overridden those values, remove the overrides or set them to the new run's
+version. See [operator chart installation](./charts/aif-operator/README.md#installing-the-chart)
+for cluster prerequisites. This publishes OCI artifacts, not a `gh-pages`
+catalog branch; Rancher does not need a Git repository entry for this workflow.
+
 ## Extension Catalog Container
 
 - The container packages SUSE AI Factory (Rancher UI Extension) into a single OCI container image.
