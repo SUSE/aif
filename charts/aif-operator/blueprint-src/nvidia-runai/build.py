@@ -24,6 +24,8 @@ Each variants/<variant>.yaml is a flat list of `key: value` or `key: |` blocks:
 A published Blueprint never changes: once name-version.yaml is on the base branch,
 CI (.github/workflows/ci-charts.yml) fails if it is changed, renamed or deleted. Bump
 `version` in the variant instead; that writes a new file and leaves the old one as is.
+The one exception is an entry in allowed-published-changes.txt for the file's blob on the base
+branch: it covers exactly that content and lapses once the change is merged.
 
 Usage: build.py [--check]   (--check exits 1 with a diff if a bundled output is stale, and
 only builds the non-bundled ones to prove they build)

@@ -1,3 +1,5 @@
+import { BUILTIN_CHART_REPO } from '../types/blueprint-types';
+
 export interface SecretRef { name: string; key: string }
 
 export type CustomRepoType = 'helm' | 'oci' | 'git';
@@ -19,12 +21,13 @@ export interface CustomRepoForm {
 }
 
 // Mirror of operator/internal/credentials reserved repo names: the canonical
-// registry repos and Rancher's default repos. The operator also reserves the
-// catalog-derived team repo names and refuses a name that another ClusterRepo
-// already uses, so those are reported when saving.
+// registry repos, Rancher's default repos and the operator's built-in chart
+// repo. The operator also reserves the catalog-derived team repo names and
+// refuses a name that another ClusterRepo already uses, so those are reported
+// when saving.
 export const RESERVED_REPO_NAMES = [
   'application-collection', 'suse-ai-registry', 'nvidia', 'nvidia-blueprints',
-  'rancher-charts', 'rancher-partner-charts', 'rancher-rke2-charts',
+  'rancher-charts', 'rancher-partner-charts', 'rancher-rke2-charts', BUILTIN_CHART_REPO,
 ];
 
 const DNS1123 = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;

@@ -37,11 +37,12 @@
           </button>
         </Banner>
         <Tabbed
-          default-tab="values"
+          :default-tab="isBuiltinChartRepo(comp.chartRepo) ? 'advanced' : 'values'"
           :use-hash="false"
           :show-extension-tabs="false"
         >
           <Tab
+            v-if="!isBuiltinChartRepo(comp.chartRepo)"
             name="values"
             :label="t('suseai.wizard.labels.valuesTab', 'Values')"
             :weight="2"
@@ -74,6 +75,9 @@
             :label="t('suseai.wizard.labels.advancedTab', 'Advanced')"
             :weight="1"
           >
+            <Banner v-if="isBuiltinChartRepo(comp.chartRepo)" color="info">
+              {{ t('suseai.wizard.hints.builtinChartNoValues', 'This component uses the built-in {chart} chart, which renders nothing and takes no Helm values. Configure it with a Kustomize overlay below.', { chart: comp.chartName }) }}
+            </Banner>
             <h3>{{ t('suseai.wizard.labels.deployOrder', 'Deploy Order') }}</h3>
             <div class="row mb-30">
               <div class="col span-6">
@@ -131,6 +135,7 @@ import ValuesFromEditor from './ValuesFromEditor.vue';
 import { fetchChartDefaultValues, listGitClusterRepoNames } from '../../../services/rancher-apps';
 import { validateDependsOn } from '../../../validators/blueprint';
 import { validateComponentsValuesFrom, valuesFromErrorMessage } from '../../../utils/values-from';
+import { isBuiltinChartRepo } from '../../../utils/blueprint-customize';
 import type { BlueprintComponent, ComponentKustomize, ComponentValuesFrom } from '../../../types/blueprint-types';
 import { componentQuestionSource } from '../../../utils/blueprint-questions';
 
@@ -231,7 +236,7 @@ function togglePanel(idx: number) {
 }
 
 async function loadChartInfo(chartName: string, chartRepo: string, chartVersion: string) {
-  if (loadingMap.value[chartName]) return;
+  if (isBuiltinChartRepo(chartRepo) || loadingMap.value[chartName]) return;
   loadErrors.value[chartName] = false;
 
   loadingMap.value        = { ...loadingMap.value,        [chartName]: true };

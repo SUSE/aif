@@ -25,6 +25,7 @@ import (
 	"sync"
 
 	aiplatformv1alpha1 "github.com/SUSE/aif-operator/api/v1alpha1"
+	"github.com/SUSE/aif-operator/internal/builtinchart"
 	"github.com/SUSE/aif-operator/internal/catalog"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -73,9 +74,13 @@ func CustomRepoAuthSecretName(name string) string { return name + customRepoAuth
 
 // IsReservedRepoName reports whether name belongs to a ClusterRepo that the
 // operator or Rancher manages: the canonical registry repos, the catalog-derived
-// NVIDIA team repos, and Rancher's default repos. A custom repo may not use such
-// a name, and the custom-repo prune never deletes one.
+// NVIDIA team repos, and Rancher's default repos, or to the operator's built-in
+// chart repository, which is not a ClusterRepo but resolves ahead of one. A custom
+// repo may not use such a name, and the custom-repo prune never deletes one.
 func IsReservedRepoName(name string) bool {
+	if builtinchart.IsRepo(name) {
+		return true
+	}
 	switch name {
 	case ClusterRepoApplicationCollection, ClusterRepoSUSERegistry, ClusterRepoNvidia, ClusterRepoNvidiaBlueprint:
 		return true

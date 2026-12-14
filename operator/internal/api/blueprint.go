@@ -27,8 +27,10 @@ import (
 	aiplatformv1alpha1 "github.com/SUSE/aif-operator/api/v1alpha1"
 	"github.com/SUSE/aif-operator/internal/blueprintdeps"
 	"github.com/SUSE/aif-operator/internal/blueprintpolicy"
+	"github.com/SUSE/aif-operator/internal/builtinchart"
 	"github.com/SUSE/aif-operator/internal/kustomizeoverlay"
 	"github.com/SUSE/aif-operator/internal/naming"
+	apixv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -100,8 +102,41 @@ func validateComponentPullSecretVendors(components []aiplatformv1alpha1.Blueprin
 	return nil
 }
 
+// hasJSONValues reports whether v sets any Helm value: nil, null and {} set none.
+func hasJSONValues(v *apixv1.JSON) bool {
+	if v == nil || len(v.Raw) == 0 {
+		return false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(v.Raw, &m); err != nil {
+		return true
+	}
+	return len(m) > 0
+}
+
+// validateComponentBuiltinCharts rejects a component of the built-in repository
+// whose chart or version this operator doesn't have, or that sets Helm values
+// the chart would ignore.
+func validateComponentBuiltinCharts(components []aiplatformv1alpha1.BlueprintComponent) error {
+	for _, c := range components {
+		if !builtinchart.IsRepo(c.ChartRepo) {
+			continue
+		}
+		if err := builtinchart.Validate(c.ChartName, c.ChartVersion); err != nil {
+			return fmt.Errorf("%w: components[%s]: %v", ErrInvalidInput, c.ChartName, err)
+		}
+		if err := builtinchart.CheckNoValues(c.ChartName, hasJSONValues(c.Values), len(c.ValuesFrom) > 0); err != nil {
+			return fmt.Errorf("%w: components[%s]: %v", ErrInvalidInput, c.ChartName, err)
+		}
+	}
+	return nil
+}
+
 func validateBlueprintComponents(components []aiplatformv1alpha1.BlueprintComponent) error {
 	if err := validateComponentPullSecretVendors(components); err != nil {
+		return err
+	}
+	if err := validateComponentBuiltinCharts(components); err != nil {
 		return err
 	}
 	if err := validateComponentOverlays(components); err != nil {

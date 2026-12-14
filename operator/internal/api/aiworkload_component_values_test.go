@@ -302,3 +302,28 @@ func TestCreateAIWorkload_AcceptsValidOverrides(t *testing.T) {
 		t.Fatalf("stored override = %+v, want dependsOn and kustomize intact", ov)
 	}
 }
+
+func builtinChartBlueprint() *aiplatformv1alpha1.Blueprint {
+	bp := testBlueprint("rag-1-0-0", "rag", "1.0.0", "milvus", "setup")
+	bp.Spec.Components[1].ChartRepo = "aif-builtin"
+	bp.Spec.Components[1].ChartName = "aif-overlay"
+	bp.Spec.Components[1].ChartVersion = "1.0.0"
+	return bp
+}
+
+func TestCreateAIWorkload_RejectsValuesForBuiltinChart(t *testing.T) {
+	override := map[string]any{"componentName": "aif-overlay", "values": map[string]any{"replicaCount": 2}}
+	rec := serve(handlerWithObjects(t, builtinChartBlueprint()), createReq(blueprintSpec([]map[string]any{override})))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "componentValues[aif-overlay].values") ||
+		!strings.Contains(rec.Body.String(), "would be ignored") {
+		t.Fatalf("want 422 about ignored values, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCreateAIWorkload_AcceptsEmptyValuesForBuiltinChart(t *testing.T) {
+	override := map[string]any{"componentName": "aif-overlay", "values": map[string]any{}}
+	rec := serve(handlerWithObjects(t, builtinChartBlueprint()), createReq(blueprintSpec([]map[string]any{override})))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("want 201 for an empty values override, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

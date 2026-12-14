@@ -14,16 +14,14 @@
 # nor pullable is skipped, and the script then ends INCOMPLETE (exit 2), never PASS. Components with vendor: nvidia also
 # get the values the operator's NVIDIA injector adds, and every pod pulling from nvcr.io
 # must list ngc-secret. Without vendor: nvidia, the control plane is rendered with the
-# values the operator's SUSE injector adds, and must not hand them to the Run:ai cluster. The carrier comes from Application Collection, which needs
-# credentials; without them (or CARRIER_CHART, a local tgz) the carrier check runs
-# against a FAKE render holding only the chart's two workload objects as recorded here
-# (Service and Deployment runai-setup-prometheus-statsd-exporter).
+# values the operator's SUSE injector adds, and must not hand them to the Run:ai cluster. The carrier is the
+# operator's built-in aif-overlay chart, which renders nothing, so its render here is empty.
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 BLUEPRINT="${1:-$SRC/../../files/blueprints/nvidia-runai-1.0.0.yaml}"
 DOMAIN=runai.10.0.0.12.sslip.io
 INGRESS_CLASS=nginx
-CARRIER=prometheus-statsd-exporter
+CARRIER=aif-overlay
 LIMIT=1048576
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -151,11 +149,12 @@ stored_size() {
 import base64, gzip, io, os, sys, tarfile
 tgz, overlay = sys.argv[1], sys.argv[2]
 chart = 0
-with tarfile.open(tgz, "r:gz") as tar:
-    for m in tar:
-        if m.isreg():
-            data = tar.extractfile(m).read()
-            chart += len(base64.b64encode(gzip.compress(data, 9))) + len(os.path.normpath(m.name))
+if tgz != "-":  # "-": no chart archive (the built-in chart is negligible)
+    with tarfile.open(tgz, "r:gz") as tar:
+        for m in tar:
+            if m.isreg():
+                data = tar.extractfile(m).read()
+                chart += len(base64.b64encode(gzip.compress(data, 9))) + len(os.path.normpath(m.name))
 files = 0
 for root, dirs, names in os.walk(overlay):
     dirs[:] = [d for d in dirs if not d.startswith(".") and d != "__pycache__"]
@@ -292,48 +291,12 @@ fi
 
 CARRIER_VERSION="$(field $CARRIER chartVersion)"
 CARRIER_RELEASE="$(release $CARRIER)"
-echo "== $CARRIER $CARRIER_VERSION (release $CARRIER_RELEASE) =="
+echo "== $CARRIER $CARRIER_VERSION ($(field $CARRIER chartRepo), release $CARRIER_RELEASE) =="
+[ "$(field $CARRIER chartRepo)" = "aif-builtin" ] || { echo "FAIL the carrier must be the built-in chart"; fail=1; }
 component $CARRIER
-CARRIER_TGZ="${CARRIER_CHART:-}"
-if [ -z "$CARRIER_TGZ" ] && helm pull "oci://dp.apps.rancher.io/charts/$CARRIER" --version "$CARRIER_VERSION" -d "$TMP" >/dev/null 2>"$TMP/carrier-pull.err"; then
-  CARRIER_TGZ="$TMP/$CARRIER-$CARRIER_VERSION.tgz"
-fi
-if [ -n "$CARRIER_TGZ" ]; then
-  read -r ca_chart ca_overlay ca_total < <(stored_size "$CARRIER_TGZ" "$TMP/kz-$CARRIER")
-  helm template "$CARRIER_RELEASE" "$CARRIER_TGZ" -n runai-backend -f "$TMP/$CARRIER-values.json" > "$TMP/carrier-render.yaml"
-else
-  echo "NOTE carrier chart not fetchable ($(tr -d '\n' < "$TMP/carrier-pull.err")); using a FAKE carrier render from the known object names"
-  cat > "$TMP/carrier-render.yaml" <<'EOF'
-apiVersion: v1
-kind: Service
-metadata:
-  name: runai-setup-prometheus-statsd-exporter
-spec:
-  ports:
-  - name: metrics
-    port: 9102
-  selector:
-    app.kubernetes.io/name: prometheus-statsd-exporter
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: runai-setup-prometheus-statsd-exporter
-spec:
-  replicas: 0
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: prometheus-statsd-exporter
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/name: prometheus-statsd-exporter
-    spec:
-      containers:
-      - name: prometheus-statsd-exporter
-        image: dp.apps.rancher.io/containers/prometheus-statsd-exporter:0.31.0
-EOF
-fi
+# The built-in chart holds only Chart.yaml (a Go test pins that), so Helm renders nothing.
+read -r ca_chart ca_overlay ca_total < <(stored_size - "$TMP/kz-$CARRIER")
+: > "$TMP/carrier-render.yaml"
 carrier_out="$(kustomize_over $CARRIER "$TMP/carrier-render.yaml")"
 check "selfSigned Issuer runai-selfsigned" "$carrier_out" \
   'select(.kind=="Issuer" and .metadata.name=="runai-selfsigned" and .metadata.namespace=="runai-backend" and .spec.selfSigned != null)'
@@ -359,13 +322,9 @@ check "runai-preflight reads Certificate runai-ca, restricted by resourceNames" 
   'select(.kind=="Role" and .metadata.name=="runai-preflight") | .rules[] | select((.resources | join(",")) == "certificates" and (.resourceNames | join(",")) == "runai-ca")'
 check "runai-preflight can't read Secrets" "$carrier_out" \
   'select(.kind=="Role" and .metadata.name=="runai-preflight") | .rules[] | select(.resources[] == "secrets")' 0
-check "no statsd-exporter Deployment or Service remains" "$carrier_out" \
-  'select((.kind=="Deployment" or .kind=="Service") and .metadata.name=="*statsd-exporter*")' 0
-check "no Service at all in the carrier render" "$carrier_out" 'select(.kind=="Service")' 0
-if [ -n "$CARRIER_TGZ" ]; then
-  echo "embedded stored size: chart $ca_chart + overlay $ca_overlay = $ca_total B; limit $LIMIT B"
-  [ "$ca_total" -lt "$LIMIT" ] || { echo "FAIL carrier embedded size $ca_total >= $LIMIT"; fail=1; }
-fi
+check "the carrier renders only what its overlay adds: no Service" "$carrier_out" 'select(.kind=="Service")' 0
+echo "embedded stored size: overlay $ca_overlay B (the built-in chart adds a few hundred); limit $LIMIT B"
+[ "$ca_total" -lt "$LIMIT" ] || { echo "FAIL carrier embedded size $ca_total >= $LIMIT"; fail=1; }
 
 # The description's install-time overlay that lowers a preflight threshold, layered the
 # way the operator composes it (composeLayeredOverlay in

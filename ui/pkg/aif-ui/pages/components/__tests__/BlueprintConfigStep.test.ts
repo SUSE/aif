@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import { Banner } from '@components/Banner';
 import BlueprintConfigStep from '../wizard/BlueprintConfigStep.vue';
-import { wizardMountGlobal } from './wizard-mount';
+import { newTestStore, storePlugin, wizardMountGlobal } from './wizard-mount';
+import type { TestStore } from './wizard-mount';
 import type { BlueprintComponent } from '../../../types/blueprint-types';
 
 vi.mock('@shell/components/form/LabeledSelect', () => ({
@@ -35,8 +36,13 @@ function components(): BlueprintComponent[] {
   ];
 }
 
-async function mountStep(initial: BlueprintComponent[] = components()) {
-  const wrapper = mount(BlueprintConfigStep, { props: { components: initial }, global: wizardMountGlobal() });
+// setupStore: also expose the store where the component can read it during setup (see storePlugin).
+async function mountStep(initial: BlueprintComponent[] = components(), setupStore?: TestStore) {
+  const global = wizardMountGlobal();
+  const wrapper = mount(BlueprintConfigStep, {
+    props:  { components: initial },
+    global: setupStore ? { ...global, mocks: { $store: setupStore }, plugins: [...global.plugins, storePlugin(setupStore)] } : global,
+  });
 
   await flushPromises();
 
@@ -177,5 +183,37 @@ describe('BlueprintConfigStep deploy order', () => {
     const parentUpdated = await mountStep(emitted);
 
     expect(errorBanner(parentUpdated)).toBeUndefined();
+  });
+});
+
+describe('BlueprintConfigStep built-in chart component', () => {
+  const builtin = (): BlueprintComponent[] => [{ chartRepo: 'aif-builtin', chartName: 'aif-overlay', chartVersion: '1.0.0' }];
+  const dispatched = (store: TestStore) => store.dispatch.mock.calls.map((c) => c[0]);
+
+  it('has no Values tab and says why', async() => {
+    const wrapper = await mountStep(builtin());
+    const info = wrapper.findAllComponents(Banner).find((b) => b.props('color') === 'info' && b.text().includes('built-in aif-overlay chart'));
+
+    expect(wrapper.find('[data-tab="values"]').exists()).toBe(false);
+    expect(wrapper.find('[data-tab="advanced"]').exists()).toBe(true);
+    expect(wrapper.findComponent({ name: 'ValuesStepStub' }).exists()).toBe(false);
+    expect(info?.text()).toContain('takes no Helm values');
+  });
+
+  it('looks nothing up for it, while an ordinary chart is looked up', async() => {
+    const ordinary = newTestStore();
+    await mountStep(components(), ordinary);
+    // Proves the store reaches the component, so the absence below means something.
+    expect(dispatched(ordinary)).toContain('catalog/getVersionInfo');
+
+    const store = newTestStore();
+    await mountStep(builtin(), store);
+    expect(dispatched(store)).toEqual([]);
+  });
+
+  it('leaves an ordinary chart with its Values tab', async() => {
+    const wrapper = await mountStep();
+
+    expect(wrapper.find('[data-tab="values"]').exists()).toBe(true);
   });
 });

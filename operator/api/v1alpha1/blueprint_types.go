@@ -81,6 +81,9 @@ type BlueprintComponent struct {
 	// ClusterRepos are supported. For git-backed repos (spec.gitRepo) the operator
 	// fetches the indexed commit directly and deploys the chart as a self-contained
 	// Fleet Bundle; such charts must compress to under ~1MiB.
+	// The reserved name aif-builtin is not a ClusterRepo: it selects a chart built
+	// into the operator. Today that is aif-overlay, which renders nothing, so the
+	// component is only its Kustomize overlay; it takes no Helm values.
 	// +kubebuilder:validation:MinLength=1
 	ChartRepo string `json:"chartRepo"`
 	// ChartName is the Helm chart name.

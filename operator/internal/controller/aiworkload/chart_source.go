@@ -25,6 +25,7 @@ import (
 	"net/http"
 
 	aiplatformv1alpha1 "github.com/SUSE/aif-operator/api/v1alpha1"
+	"github.com/SUSE/aif-operator/internal/builtinchart"
 	"github.com/SUSE/aif-operator/internal/catalog"
 	infrahelm "github.com/SUSE/aif-operator/internal/infra/helm"
 )
@@ -47,11 +48,14 @@ func (r *AIWorkloadReconciler) chartPuller() chartArchivePuller {
 }
 
 // fetchChartArchive returns the chart .tgz for a component that is rendered as
-// an embedded-chart Bundle. Git-backed repos are read through the ChartFetcher
+// an embedded-chart Bundle. Built-in charts are generated in memory. Git-backed repos are read through the ChartFetcher
 // with the ClusterRepo's own credentials; http/oci repos are downloaded directly
 // with the ClusterRepo's own credentials and TLS settings, the same ones the
 // HelmOp path hands to Fleet.
 func (r *AIWorkloadReconciler) fetchChartArchive(ctx context.Context, c aiplatformv1alpha1.BlueprintComponent, repoInfo clusterRepoInfo) ([]byte, error) {
+	if repoInfo.Kind == repoKindBuiltin {
+		return builtinchart.Archive(c.ChartName, c.ChartVersion)
+	}
 	if repoInfo.Kind == repoKindGit {
 		if r.ChartFetcher == nil {
 			return nil, errGitChartFetcherUnavailable

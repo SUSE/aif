@@ -83,11 +83,12 @@
         </p>
         <Tabbed
           v-else
-          default-tab="values"
+          :default-tab="isBuiltinChartRepo(comp.chartRepo) ? 'advanced' : 'values'"
           :use-hash="false"
           :show-extension-tabs="false"
         >
           <Tab
+            v-if="!isBuiltinChartRepo(comp.chartRepo)"
             name="values"
             :label="t('suseai.wizard.labels.valuesTab', 'Values')"
             :weight="2"
@@ -137,6 +138,9 @@
             :label="t('suseai.wizard.labels.advancedTab', 'Advanced')"
             :weight="1"
           >
+            <Banner v-if="isBuiltinChartRepo(comp.chartRepo)" color="info">
+              {{ t('suseai.wizard.hints.builtinChartNoValues', 'This component uses the built-in {chart} chart, which renders nothing and takes no Helm values. Configure it with a Kustomize overlay below.', { chart: comp.chartName }) }}
+            </Banner>
             <Banner v-if="!advancedEditable" color="info">
               {{ t('suseai.wizard.hints.advancedReadOnly', 'Only users who can update Blueprints can change the deploy order or Kustomize overlays. The current settings are shown.') }}
             </Banner>
@@ -223,7 +227,7 @@ import { listGitClusterRepoNames } from '../../../services/rancher-apps';
 import { validateDependsOn } from '../../../validators/blueprint';
 import {
   seedComponentValues, seedComponentEnabled, seedComponentDependsOn, staleDependsOn, diffComponentOverrides,
-  customizedComponentNames, resolveInitialFormState, lockedPaths, sentinelHint,
+  customizedComponentNames, resolveInitialFormState, lockedPaths, sentinelHint, isBuiltinChartRepo,
 } from '../../../utils/blueprint-customize';
 import { describeValuesFrom } from '../../../utils/values-from';
 import type { ExistingRelease } from '../../../utils/blueprint-preflight';
@@ -396,7 +400,7 @@ function togglePanel(idx: number) {
 }
 
 async function loadChartInfo(chartName: string, chartRepo: string, chartVersion: string) {
-  if (loadingMap.value[chartName]) return;
+  if (isBuiltinChartRepo(chartRepo) || loadingMap.value[chartName]) return;
   loadingMap.value          = { ...loadingMap.value, [chartName]: true };
   questionsLoadingMap.value = { ...questionsLoadingMap.value, [chartName]: true };
   loadErrors.value[chartName] = false;

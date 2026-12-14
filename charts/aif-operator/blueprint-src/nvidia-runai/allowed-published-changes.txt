@@ -1,0 +1,9 @@
+# Published Run:ai Blueprints are immutable in CI (ci-charts.yml, "Keep published Run:ai
+# Blueprints unchanged"). A change to one is allowed only while this file lists the git blob
+# of that file on the base branch, so an entry covers exactly one published content and lapses
+# once the change is merged (the base blob is then a different one). Remove lapsed entries.
+#
+# <blob of the file on the base branch>  <path>  # why
+#
+# Get the blob with: git rev-parse origin/main:<path>
+7bcc383f06f448a67de91994068ccb4c02ee8633  charts/aif-operator/files/blueprints/nvidia-runai-1.0.0.yaml  # not released yet: the setup component moves from the prometheus-statsd-exporter carrier to the built-in aif-overlay chart
