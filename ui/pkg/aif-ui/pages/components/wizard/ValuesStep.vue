@@ -57,7 +57,7 @@
           >
             <Questions
               :key="defaultsGeneration"
-              v-model:value="localValues"
+              v-model:value="draft"
               emit
               tabbed="multiple"
               :mode="normalizedMode"
@@ -144,38 +144,46 @@ const metadataError = computed(() => questionDocumentError(props.questionsSource
 const safeSource = computed(() => metadataError.value ? null : props.questionsSource);
 // The renderer annotates definitions with grouping/depth information.
 const rendererSource = computed(() => cloneDeep(safeSource.value));
-const validationErrors = computed(() => props.validateQuestions
-  ? questionValueErrors(safeSource.value, props.values, store.getters) : []);
-const valid = computed(() => !metadataError.value && !yamlError.value && validationErrors.value.length === 0);
-watch(valid, (value) => emit('update:valid', value), { immediate: true });
+// Rancher's Questions edits its value in place, so it gets a private copy;
+// changes leave as fresh objects and the parent's state is never mutated.
+const draft = ref<Record<string, any>>(cloneDeep(props.values));
+let lastEmitted: Record<string, any> = cloneDeep(props.values);
+
+function emitDraft() {
+  if (isEqual(draft.value, lastEmitted)) return;
+  lastEmitted = cloneDeep(draft.value);
+  emit('update:values', cloneDeep(draft.value));
+}
 
 watch(() => props.values, (value) => {
+  lastEmitted = cloneDeep(value);
+  if (!isEqual(value, draft.value)) draft.value = cloneDeep(value);
+}, { deep: true });
+
+watch(draft, (value) => {
   if (!yamlError.value && !isEqual(yamlSnapshot, value)) {
     yamlText.value = yaml.dump(value);
     yamlSnapshot = cloneDeep(value);
     // The shell editor reads its value on mount, not on subsequent prop changes.
     yamlGeneration.value++;
   }
-  if (props.validateQuestions || props.initializeDefaults) emit('update:values', value);
+  emitDraft();
 }, { deep: true });
+
+const validationErrors = computed(() => props.validateQuestions
+  ? questionValueErrors(safeSource.value, draft.value, store.getters) : []);
+const valid = computed(() => !metadataError.value && !yamlError.value && validationErrors.value.length === 0);
+watch(valid, (value) => emit('update:valid', value), { immediate: true });
 
 let initializedQuestions: unknown;
 watch(() => props.questionsSource, (source) => {
   if (!(props.validateQuestions || props.initializeDefaults) || !source || metadataError.value) return;
   if (isEqual(initializedQuestions, source.questions)) return;
   initializedQuestions = cloneDeep(source.questions);
-  const values = withQuestionDefaults(source, props.values);
-  if (!isEqual(values, props.values)) emit('update:values', values);
+  draft.value = withQuestionDefaults(source, draft.value);
 }, { immediate: true });
 const normalizedMode = computed(() => props.mode === 'install' ? 'create' : 'edit');
 const inStoreValue = computed(() => props.inStore || 'cluster');
-
-const localValues = computed({
-  get: () => props.values,
-  set: (value: Record<string, any>) => {
-    emit('update:values', value);
-  }
-});
 
 const showFormView = computed(() => props.hasQuestions && !metadataError.value && viewMode.value === 'form');
 
@@ -209,13 +217,14 @@ function handleYamlInput(text: string) {
   yamlError.value = !isPlainObject(value);
   if (!yamlError.value) {
     yamlSnapshot = cloneDeep(value as Record<string, unknown>);
-    emit('update:values', value as Record<string, unknown>);
+    draft.value = cloneDeep(value as Record<string, unknown>);
+    emitDraft();
     emit('values-edited');
   }
 }
 
 function handleQuestionsUpdated() {
-  emit('update:values', props.values);
+  emitDraft();
   emit('values-edited');
 }
 
