@@ -10,8 +10,11 @@ import (
 	"testing"
 
 	apixv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -152,6 +155,31 @@ func TestConfiguredUpgradeConflictsWithConcurrentEdit(t *testing.T) {
 	}
 	if got.Annotations[upgradeRequestAnnotation] != "" || got.Spec.Source.Blueprint.Version != "1.0.0" {
 		t.Fatal("conflicting request initiated an upgrade")
+	}
+}
+
+func TestConfiguredUpgradeMapsInvalidWriteTo422(t *testing.T) {
+	workload := blueprintWL("configured")
+	target := &aiplatformv1alpha1.Blueprint{
+		ObjectMeta: metav1.ObjectMeta{Name: "rag-2-0-0"},
+		Spec: aiplatformv1alpha1.BlueprintSpec{
+			DisplayName: "rag", Version: "2.0.0",
+			Components: []aiplatformv1alpha1.BlueprintComponent{{ChartRepo: "repo", ChartName: "ollama", ChartVersion: "1.0.0"}},
+		},
+	}
+	h, _ := newAIWorkloadHandlerWithInterceptor(t, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			return apierrors.NewInvalid(schema.GroupKind{Group: "ai-factory.suse.com", Kind: "AIWorkload"}, obj.GetName(), field.ErrorList{
+				field.Invalid(field.NewPath("spec", "componentValues"), nil, "rejected"),
+			})
+		},
+	}, workload, target)
+	body := `{"targetVersion":"2.0.0","componentValues":[{"componentName":"ollama","values":{"replicas":3}}]}`
+	req := httptest.NewRequest("POST", "/api/v1/namespaces/default/aiworkloads/configured/upgrade", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("want 422, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

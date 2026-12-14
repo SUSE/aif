@@ -164,6 +164,10 @@ func (h *AIWorkloadHandler) upgradeAIWorkload(w http.ResponseWriter, r *http.Req
 		if err != nil {
 			if errors.IsConflict(err) {
 				writeError(w, http.StatusConflict, fmt.Errorf("%w: deployment changed; reload before upgrading", ErrConflict))
+			} else if stderrors.Is(err, ErrInvalidInput) {
+				writeError(w, http.StatusUnprocessableEntity, err)
+			} else if errors.IsInvalid(err) {
+				writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("%w: %v", ErrInvalidInput, err))
 			} else {
 				writeError(w, http.StatusInternalServerError, err)
 			}
