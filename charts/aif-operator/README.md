@@ -678,7 +678,7 @@ components:
 ```
 
 - `aif-builtin` is reserved (a custom repository can't use the name) and is not a ClusterRepo. The chart's content is fixed per version, so a Blueprint pins what it renders. The operator API rejects a chart or version it doesn't have when a Blueprint is saved; a Blueprint applied another way (Helm, git) is checked when the component renders.
-- The chart has no templates, so it takes no Helm values: the API rejects `values` and `valuesFrom` on the component, and install-time values for it, and the component fails to render if they are present anyway.
+- The chart has no templates, so it takes no Helm values: the API rejects `values`, `valuesFrom` and `questions` on the component, shared questions that target it, and install-time values for it, and the component fails to render if they are present anyway.
 - `chartName` is the component's key in `dependsOn`, so a Blueprint can have **one** `aif-overlay` component.
 - Resources are in the component's Helm release. Annotate a Namespace or CRD that must outlive it with `helm.sh/resource-policy: keep`.
 - Every embedded overlay counts against the same 1 MiB stored-size limit as any other overlay.
