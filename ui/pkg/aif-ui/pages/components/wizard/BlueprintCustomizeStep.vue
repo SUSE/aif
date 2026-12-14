@@ -68,7 +68,7 @@
         </div>
       </Banner>
 
-      <div v-show="expandedPanels.has(idx)" class="accordion-body">
+      <div v-if="expandedPanels.has(idx)" class="accordion-body">
         <Banner v-if="loadErrors[comp.chartName]" color="warning">
           {{ t('suseai.wizard.questions.loadFailed', 'Chart questions could not be loaded. You can edit YAML or retry loading the chart metadata.') }}
           <button type="button" class="btn btn-sm role-secondary" @click="loadChartInfo(comp.chartName, comp.chartRepo, comp.chartVersion)">
@@ -127,7 +127,7 @@
               :mode="mode"
               :in-store="'cluster'"
               @update:values="onValuesUpdate(comp.chartName, $event)"
-              @update:valid="validity[comp.chartName] = $event"
+              @update:valid="editorValid[comp.chartName] = $event"
               @load-defaults="loadDefaults(comp.chartName, $event)"
             />
           </Tab>
@@ -229,7 +229,9 @@ import { describeValuesFrom } from '../../../utils/values-from';
 import type { ExistingRelease } from '../../../utils/blueprint-preflight';
 import type { BlueprintComponent, ComponentKustomize } from '../../../types/blueprint-types';
 import type { ComponentValueOverride, AIWorkloadStatus } from '../../../types/aiworkload-types';
-import { componentQuestionSource, withQuestionDefaults, type QuestionSource } from '../../../utils/blueprint-questions';
+import {
+  componentQuestionErrors, componentQuestionSource, withQuestionDefaults, type QuestionSource,
+} from '../../../utils/blueprint-questions';
 
 interface Props {
   components:      BlueprintComponent[];
@@ -279,7 +281,9 @@ const loadingMap          = ref<Record<string, boolean>>({});
 const questionsLoadingMap = ref<Record<string, boolean>>({});
 const versionInfoMap      = ref<Record<string, QuestionSource>>({});
 const loadErrors = ref<Record<string, boolean>>({});
-const validity = ref<Record<string, boolean>>({});
+// Validity reported by the open editors (an unparseable YAML draft); a closed
+// panel has no draft, so a missing entry is valid.
+const editorValid = ref<Record<string, boolean>>({});
 const sources = computed(() => Object.fromEntries(props.components.map((component) => [
   component.chartName, componentQuestionSource(component, versionInfoMap.value[component.chartName]),
 ])));
@@ -295,23 +299,19 @@ const initialFormState = resolveInitialFormState(
   props.existingValues || [],
   props.modelValue,
 );
-const editedValues = ref<Record<string, Record<string, any>>>(
-  Object.fromEntries(Object.entries(initialFormState.values).map(([k, v]) => [k, JSON.parse(JSON.stringify(v))])),
-);
+// Embedded question defaults apply up front, so collapsed panels validate and
+// deploy with them too; existing answers are kept.
+const editedValues = ref<Record<string, Record<string, any>>>(Object.fromEntries(props.components.map((component) => {
+  const values = cloneDeep(initialFormState.values[component.chartName] || {});
+  return [component.chartName, component.questions !== undefined ? withQuestionDefaults(componentQuestionSource(component), values) : values];
+})));
+const defaultsApplied = !isEqual(editedValues.value, initialFormState.values);
 const editedEnabled = ref<Record<string, boolean>>({ ...initialFormState.enabled });
 // Advanced tab: deploy order (replaces the blueprint's per component when it
 // differs) and install-time overlays (layered after the blueprint's).
 const blueprintDependsOn = computed(() => seedComponentDependsOn(props.components, []));
 const editedDependsOn = ref<Record<string, string[]>>({ ...initialFormState.dependsOn });
 const editedKustomize = ref<Record<string, ComponentKustomize | undefined>>({ ...initialFormState.kustomize });
-watch(() => props.modelValue, (overrides) => {
-  if (overrides === undefined) return;
-  const updated = resolveInitialFormState(props.components, props.existingValues || [], overrides);
-  if (!isEqual(editedValues.value, updated.values)) editedValues.value = cloneDeep(updated.values);
-  if (!isEqual(editedEnabled.value, updated.enabled)) editedEnabled.value = updated.enabled;
-  if (!isEqual(editedDependsOn.value, updated.dependsOn)) editedDependsOn.value = updated.dependsOn;
-  if (!isEqual(editedKustomize.value, updated.kustomize)) editedKustomize.value = updated.kustomize;
-}, { deep: true });
 // Dependencies an existing override names that this Blueprint version no longer
 // has (after an upgrade): shown, and dropped from the overrides emitted below.
 const staleDeps = staleDependsOn(props.components, props.modelValue !== undefined ? props.modelValue : props.existingValues || []);
@@ -345,16 +345,23 @@ const advancedError = computed(() => validateDependsOn(props.components.map((c) 
 
 const locked = computed(() => props.mode === 'manage' && props.status ? lockedPaths(props.status) : {});
 
+// Computed from the edited values, not from mounted editors, so collapsed
+// components are checked too.
 const valid = computed(() => !allDisabled.value && advancedError.value === null && props.components.every((component) =>
-  !editedEnabled.value[component.chartName] ||
-  (!questionsLoadingMap.value[component.chartName] && validity.value[component.chartName] === true)));
+  !editedEnabled.value[component.chartName] || (
+    editorValid.value[component.chartName] !== false &&
+    !componentQuestionErrors(component, editedValues.value[component.chartName] || {}, store.getters).length
+  )));
 watch(valid, (v) => emit('update:valid', v), { immediate: true });
 
-for (const component of props.components) {
-  if (component.questions === undefined) {
+// Chart questions load when a panel first opens; embedded questions need no fetch.
+function loadPanel(idx: number) {
+  const component = props.components[idx];
+  if (component && component.questions === undefined && !versionInfoMap.value[component.chartName]) {
     loadChartInfo(component.chartName, component.chartRepo, component.chartVersion);
   }
 }
+loadPanel(0);
 
 const SENTINEL_HINT_FALLBACKS: Record<string, string> = {
   'suseai.wizard.hints.autoDomainHint':       'Automatic: {label}.<node-ip>.sslip.io — set {path} to use your own domain.',
@@ -383,6 +390,7 @@ function togglePanel(idx: number) {
     next.delete(idx);
   } else {
     next.add(idx);
+    loadPanel(idx);
   }
   expandedPanels.value = next;
 }
@@ -446,7 +454,8 @@ function onKustomizeUpdate(chartName: string, kustomize: ComponentKustomize | un
 
 // Persist the stale-dependency cleanup even if nothing else is edited:
 // otherwise saving would resend the removed names and the API would reject it.
-if (Object.keys(staleDeps).length) {
+// Likewise persist the embedded question defaults applied above.
+if (Object.keys(staleDeps).length || defaultsApplied) {
   emitOverrides();
 }
 </script>

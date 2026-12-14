@@ -91,7 +91,7 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, ref, watch, getCurrentInstance } from 'vue';
+import { computed, ref, watch, getCurrentInstance, onBeforeUnmount } from 'vue';
 import { cloneDeep, isEqual, isPlainObject } from 'lodash';
 import yaml from 'js-yaml';
 import YamlEditor from '@shell/components/YamlEditor';
@@ -174,10 +174,13 @@ const validationErrors = computed(() => props.validateQuestions
   ? questionValueErrors(safeSource.value, draft.value, store.getters) : []);
 const valid = computed(() => !metadataError.value && !yamlError.value && validationErrors.value.length === 0);
 watch(valid, (value) => emit('update:valid', value), { immediate: true });
+// An unmounted editor holds no draft, so it no longer blocks; the parent keeps
+// the last values that parsed.
+onBeforeUnmount(() => emit('update:valid', true));
 
 let initializedQuestions: unknown;
 watch(() => props.questionsSource, (source) => {
-  if (!(props.validateQuestions || props.initializeDefaults) || !source || metadataError.value) return;
+  if (!props.initializeDefaults || !source || metadataError.value) return;
   if (isEqual(initializedQuestions, source.questions)) return;
   initializedQuestions = cloneDeep(source.questions);
   draft.value = withQuestionDefaults(source, draft.value);

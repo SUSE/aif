@@ -68,16 +68,17 @@ function mountGlobal(dispatch = vi.fn()) {
     config: { globalProperties: { $store: store } as unknown as ComponentCustomProperties },
     stubs: {
       Banner: { template: '<div><slot /></div>' },
-      Tabbed: { template: '<div><slot /></div>' },
-      Tab: { template: '<div><slot /></div>' },
       Loading: true,
     },
   };
 }
 
-async function setup(components = [component], existingValues: ComponentValueOverride[] = [], dispatch = vi.fn(), mode: 'manage' | 'install' = 'manage') {
+async function setup(
+  components = [component], existingValues: ComponentValueOverride[] = [], dispatch = vi.fn(), mode: 'manage' | 'install' = 'manage',
+  modelValue?: ComponentValueOverride[],
+) {
   const wrapper = mount(BlueprintCustomizeStep, {
-    props: { components, existingValues, mode, targetNamespace: 'deployment-ns' },
+    props: { components, existingValues, mode, targetNamespace: 'deployment-ns', modelValue },
     global: mountGlobal(dispatch),
   });
   wrappers.push(wrapper);
@@ -90,17 +91,10 @@ function submitted(wrapper: ReturnType<typeof mount>): ComponentValueOverride[] 
   return events[events.length - 1][0] as ComponentValueOverride[];
 }
 const latestValid = (wrapper: ReturnType<typeof mount>) => wrapper.emitted('update:valid')!.at(-1)![0];
-// The extension build type-checks .vue imports through a shim that drops the
-// component's declared props, so give setProps the one prop these tests change.
-function setModelValue(wrapper: ReturnType<typeof mount>, modelValue: ComponentValueOverride[]) {
-  return (wrapper as unknown as { setProps(props: { modelValue: ComponentValueOverride[] }): Promise<void> }).setProps({ modelValue });
-}
 
 describe('Blueprint component questions with the Rancher renderer', () => {
-  it('reflects edits made in the shared setup when returning from component configuration', async () => {
-    const { wrapper } = await setup();
-    await setModelValue(wrapper, [{ componentName: 'ollama', values: { ingress: { host: 'shared.example.com' } } }]);
-    await flushPromises();
+  it('shows shared setup answers when Configuration opens after it', async () => {
+    const { wrapper } = await setup([component], [], vi.fn(), 'manage', [{ componentName: 'ollama', values: { ingress: { host: 'shared.example.com' } } }]);
     expect((wrapper.get('[data-testid="string-input-ingress.host"] input').element as HTMLInputElement).value).toBe('shared.example.com');
   });
 
@@ -113,9 +107,7 @@ describe('Blueprint component questions with the Rancher renderer', () => {
         { variable: 'nested.host', type: 'string' },
       ] },
     };
-    const { wrapper } = await setup([blueprint], [], vi.fn(), 'install');
-    await setModelValue(wrapper, [{ componentName: 'backend', values: { shared: { host: 'shared.example.com' } } }]);
-    await flushPromises();
+    const { wrapper } = await setup([blueprint], [], vi.fn(), 'install', [{ componentName: 'backend', values: { shared: { host: 'shared.example.com' } } }]);
     await wrapper.get('[data-testid="string-input-nested.host"] input').setValue('installed.example.com');
     await flushPromises();
     expect(blueprint.values?.nested.host).toBe('default.example.com');
@@ -288,9 +280,11 @@ describe('Blueprint component questions with the Rancher renderer', () => {
     const { questions: _questions, ...withoutQuestions } = component;
     const { wrapper } = await setup([component, { ...withoutQuestions, chartName: 'other' }], [], dispatch);
     const values = wrapper.findAllComponents(ValuesStep)[0];
+    expect(dispatch).not.toHaveBeenCalled();
     await values.findAll('button').find((button) => button.text() === 'YAML')!.trigger('click');
     await values.get('textarea').setValue('ingress:\n  host: kept.example.com\n');
     expect(values.get('textarea').element.value).not.toContain('gpu:');
+    await wrapper.findAll('.accordion-header')[1].trigger('click');
     resolveChart({ questions: { questions: [] } });
     await flushPromises();
     expect(values.get('textarea').element.value).not.toContain('gpu:');
@@ -304,6 +298,8 @@ describe('Blueprint component questions with the Rancher renderer', () => {
       ? { questions: { questions: [{ variable: 'chartOnly', type: 'string' }] } } : undefined);
     const { questions: _questions, ...withoutQuestions } = component;
     const { wrapper } = await setup([withoutQuestions, { ...component, chartName: 'empty', questions: { questions: [] } }], [], dispatch);
+    await wrapper.findAll('.accordion-header')[1].trigger('click');
+    await flushPromises();
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(wrapper.find('[data-testid="string-input-chartOnly"]').exists()).toBe(true);
     expect(wrapper.findAll('textarea')).toHaveLength(1);

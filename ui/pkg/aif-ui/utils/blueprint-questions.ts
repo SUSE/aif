@@ -144,3 +144,29 @@ export function questionValueErrors(
   }
   return errors;
 }
+
+type QuestionGetters = { 'i18n/t': (key: string, args?: Record<string, unknown>) => string; [key: string]: unknown };
+
+// componentQuestionErrors validates a component's values against the questions
+// embedded in its Blueprint entry. Chart-provided questions are not enforced:
+// their answers may come from the chart's own values.yaml, which isn't loaded here.
+export function componentQuestionErrors(component: BlueprintComponent, values: Record<string, unknown>, getters: QuestionGetters): string[] {
+  if (component.questions === undefined) return [];
+  const source = componentQuestionSource(component);
+  const documentError = questionDocumentError(source);
+  if (documentError) return [getters['i18n/t'](`suseai.wizard.questions.${ documentError }`)];
+  return questionValueErrors(source, values, getters);
+}
+
+// sharedQuestionErrors validates the Blueprint's shared setup answers;
+// values holds each component's effective values, keyed by chartName.
+export function sharedQuestionErrors(
+  questions: BlueprintQuestions,
+  components: BlueprintComponent[],
+  values: Record<string, Record<string, unknown>>,
+  getters: QuestionGetters,
+): string[] {
+  const error = sharedQuestionsError(questions, components);
+  if (error) return [getters['i18n/t'](`suseai.wizard.questions.${ error }`)];
+  return questionValueErrors(sharedQuestionSource(questions, components), values, getters);
+}

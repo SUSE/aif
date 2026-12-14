@@ -59,11 +59,6 @@ const metadataError = computed(() => sharedQuestionsError(props.questions, props
 const source = computed(() => sharedQuestionSource(props.questions, props.components));
 const editedValues = ref(cloneDeep(seedComponentValues(props.components, props.modelValue)));
 
-watch(() => props.modelValue, (overrides) => {
-  const updated = cloneDeep(seedComponentValues(props.components, overrides));
-  if (!isEqual(updated, editedValues.value)) editedValues.value = updated;
-}, { deep: true });
-
 watch(metadataError, (error) => { if (error) emit('update:valid', false); }, { immediate: true });
 
 function eachQuestion(questions: BlueprintQuestion[], visit: (question: BlueprintQuestion) => void) {
@@ -96,6 +91,12 @@ function onValuesUpdate(values: Record<string, Record<string, unknown>>) {
   );
   if (!isEqual(state.values, editedValues.value)) editedValues.value = state.values;
   if (!isEqual(overrides, props.modelValue)) emit('update:modelValue', overrides);
+}
+
+// Apply question defaults for unanswered questions when the step opens.
+if (!metadataError.value) {
+  const initial = withQuestionDefaults(source.value, editedValues.value);
+  if (!isEqual(initial, editedValues.value)) onValuesUpdate(initial as Record<string, Record<string, unknown>>);
 }
 
 function loadDefaults(onLoaded: (values: Record<string, unknown>) => void) {

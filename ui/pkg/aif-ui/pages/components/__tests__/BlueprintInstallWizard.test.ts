@@ -82,7 +82,7 @@ describe('blueprint install wizard namespace', () => {
   it('shows shared setup before component configuration and carries its overrides through review', async () => {
     vi.mocked(getBlueprint).mockResolvedValue({ spec: {
       displayName: 'My Blueprint',
-      questions: { questions: [{ component: 'backend', variable: 'replicas', type: 'int' }] },
+      questions: { questions: [{ component: 'backend', variable: 'replicas', type: 'int', required: true }] },
       components: [{ chartName: 'backend', chartRepo: 'repo', chartVersion: '1.0.0' }],
     } } as any);
     const wrapper = await setup();
@@ -97,6 +97,29 @@ describe('blueprint install wizard namespace', () => {
     expect(wrapper.findComponent(BlueprintCustomizeStep).props('modelValue')).toEqual([{ componentName: 'backend', values: { replicas: 3 } }]);
     await button(wrapper, 'Previous').trigger('click');
     expect(wrapper.findComponent(BlueprintQuestionsStep).props('modelValue')).toEqual([{ componentName: 'backend', values: { replicas: 3 } }]);
+  });
+
+  it('blocks Review when Configuration clears a required shared answer', async () => {
+    vi.mocked(getBlueprint).mockResolvedValue({ spec: {
+      displayName: 'My Blueprint',
+      questions: { questions: [{ component: 'backend', variable: 'replicas', type: 'int', required: true }] },
+      components: [{ chartName: 'backend', chartRepo: 'repo', chartVersion: '1.0.0' }],
+    } } as any);
+    const wrapper = await setup();
+    await button(wrapper, 'Next').trigger('click');
+    wrapper.findComponent(TargetStep).vm.$emit('update:clusters', ['local']);
+    await flushPromises();
+    await button(wrapper, 'Next').trigger('click');
+    wrapper.findComponent(BlueprintQuestionsStep).vm.$emit('update:modelValue', [{ componentName: 'backend', values: { replicas: 3 } }]);
+    await flushPromises();
+    await button(wrapper, 'Next').trigger('click');
+    const configuration = wrapper.findComponent(BlueprintCustomizeStep);
+    expect(configuration.exists()).toBe(true);
+    expect(wrapper.findComponent(BlueprintQuestionsStep).exists()).toBe(false);
+    expect(button(wrapper, 'Next').attributes('disabled')).toBeUndefined();
+    configuration.vm.$emit('update:modelValue', []);
+    await flushPromises();
+    expect(button(wrapper, 'Next').attributes('disabled')).toBeDefined();
   });
 
   it('suggests one random namespace and keeps it when the step re-mounts', async () => {

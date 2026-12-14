@@ -26,6 +26,8 @@ import type { Blueprint } from '../../types/blueprint-types';
 import type { AppCRD } from '../../types/rancher-types';
 import type { AIWorkloadDeployStrategy, ComponentValueOverride, RegistryStatus, AIWorkloadStatus } from '../../types/aiworkload-types';
 import { PRODUCT } from '../../config/suseai';
+import { sharedQuestionErrors } from '../../utils/blueprint-questions';
+import { seedComponentValues } from '../../utils/blueprint-customize';
 
 interface Props {
   blueprintName:    string;
@@ -51,10 +53,6 @@ const currentStep = ref(0);
 const hasSharedQuestions = computed(() => !!blueprint.value?.spec.questions?.questions?.length);
 const configurationIndex = computed(() => hasSharedQuestions.value ? 3 : 2);
 const reviewIndex = computed(() => configurationIndex.value + 1);
-const sharedQuestionsValid = ref(false);
-const configurationVisited = ref(false);
-watch(currentStep, (step) => { if (step >= configurationIndex.value) configurationVisited.value = true; });
-
 const workloadName = ref('');
 const namespace    = ref('');
 const clusters     = ref<string[]>([]);
@@ -62,6 +60,13 @@ const deployType   = ref<AIWorkloadDeployStrategy>('FleetBundle');
 const initialComponentValues = ref<ComponentValueOverride[]>([]);
 const componentValues = ref<ComponentValueOverride[]>([]);
 const componentValuesValid = ref(true);
+// The open shared form's own state (an unparseable YAML draft); the answers
+// themselves are checked from componentValues, which Configuration can also change.
+const sharedEditorValid = ref(true);
+const sharedQuestionsValid = computed(() => !hasSharedQuestions.value || (sharedEditorValid.value && !sharedQuestionErrors(
+  blueprint.value!.spec.questions!, blueprint.value!.spec.components,
+  seedComponentValues(blueprint.value!.spec.components, componentValues.value), store.getters,
+).length));
 const runningComponentNames = ref<string[]>([]);
 const workloadStatus = ref<AIWorkloadStatus | undefined>(undefined);
 const { fleetGitConfigured, fetchFleetGitConfigured } = useFleetGitConfigured();
@@ -387,8 +392,7 @@ function onProgressCancel() { showProgressModal.value = false; }
             @update:deploy-type="deployType = $event"
           />
           <BlueprintQuestionsStep
-            v-if="hasSharedQuestions && currentStep >= 2"
-            v-show="currentStep === 2"
+            v-else-if="hasSharedQuestions && currentStep === 2"
             :questions="blueprint!.spec.questions!"
             :components="blueprint!.spec.components"
             :existing-values="initialComponentValues"
@@ -396,11 +400,10 @@ function onProgressCancel() { showProgressModal.value = false; }
             :target-namespace="namespace"
             :mode="props.mode"
             @update:model-value="componentValues = $event"
-            @update:valid="sharedQuestionsValid = $event"
+            @update:valid="sharedEditorValid = $event"
           />
           <BlueprintCustomizeStep
-            v-if="configurationVisited"
-            v-show="currentStep === configurationIndex"
+            v-else-if="currentStep === configurationIndex"
             :components="blueprint?.spec.components || []"
             :existing-values="initialComponentValues"
             :model-value="componentValues"
@@ -414,7 +417,7 @@ function onProgressCancel() { showProgressModal.value = false; }
             @update:model-value="componentValues = $event"
             @update:valid="componentValuesValid = $event"
           />
-          <div v-if="currentStep === reviewIndex">
+          <div v-else-if="currentStep === reviewIndex">
             <Banner
               v-if="missingCreds.length"
               color="error"
