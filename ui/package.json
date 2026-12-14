@@ -21,7 +21,7 @@
     "eslint": "^9.39.0",
     "eslint-plugin-vue": "^10.13.0",
     "globals": "^17.15.0",
-    "jsdom": "^31.0.1",
+    "jsdom": "^31.2.0",
     "typescript-eslint": "^8.75.0",
     "vitest": "^2",
     "vue-eslint-parser": "^10.5.1"
