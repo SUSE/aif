@@ -187,7 +187,9 @@ const validity = ref<Record<string, boolean>>({});
 const sources = computed(() => Object.fromEntries(props.components.map((component) => [
   component.chartName, componentQuestionSource(component, versionInfoMap.value[component.chartName]),
 ])));
-watch(() => props.components.every((component) => !loadingMap.value[component.chartName] && validity.value[component.chartName] === true),
+// Built-in chart components have no values editor to report validity.
+watch(() => props.components.every((component) => isBuiltinChartRepo(component.chartRepo) ||
+  (!loadingMap.value[component.chartName] && validity.value[component.chartName] === true)),
   (valid) => emit('update:valid', valid), { immediate: true });
 
 const compValues = ref<Record<string, Record<string, any>>>(
