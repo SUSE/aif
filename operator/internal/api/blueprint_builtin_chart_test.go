@@ -92,3 +92,39 @@ func TestBlueprint_AcceptsEmptyValuesForBuiltinChart(t *testing.T) {
 		}
 	}
 }
+
+func TestBlueprint_RejectsQuestionsForBuiltinChart(t *testing.T) {
+	question := map[string]any{"variable": "replicaCount", "type": "int"}
+	shared := func(q map[string]any) map[string]any {
+		return map[string]any{"questions": []any{q}}
+	}
+	cases := map[string]string{
+		"embedded": builtinChartBody("aif-overlay", "1.0.0", map[string]any{"questions": map[string]any{"questions": []any{question}}}),
+		"shared": withSharedQuestions(builtinChartBody("aif-overlay", "1.0.0", nil),
+			shared(map[string]any{"component": "aif-overlay", "variable": "replicaCount"})),
+		"shared subquestion": withSharedQuestions(builtinChartBody("aif-overlay", "1.0.0", nil),
+			shared(map[string]any{"component": "other", "variable": "enabled", "subquestions": []any{
+				map[string]any{"component": "aif-overlay", "variable": "replicaCount"},
+			}})),
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			for _, method := range blueprintWriteMethods {
+				w, _ := serveBlueprintWrite(t, method, body, interceptor.Funcs{})
+				var apiErr APIError
+				_ = json.Unmarshal(w.Body.Bytes(), &apiErr)
+				if w.Code != http.StatusUnprocessableEntity || apiErr.Code != ErrCodeInvalidInput || !strings.Contains(apiErr.Message, "questions would be ignored") {
+					t.Fatalf("%s: want 422 about ignored questions, got %d: %s", method, w.Code, w.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func withSharedQuestions(body string, questions map[string]any) string {
+	var doc map[string]any
+	_ = json.Unmarshal([]byte(body), &doc)
+	doc["spec"].(map[string]any)["questions"] = questions
+	b, _ := json.Marshal(doc)
+	return string(b)
+}
