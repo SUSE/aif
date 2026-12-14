@@ -3,6 +3,7 @@ import Questions from '@shell/components/Questions';
 import Question from '@shell/components/Questions/Question';
 import { validateLength } from '@shell/utils/validators';
 import type { BlueprintComponent, BlueprintQuestion, BlueprintQuestions } from '../types/blueprint-types';
+import { isBuiltinChartRepo } from './blueprint-customize';
 
 export interface QuestionSource {
   questions?: BlueprintQuestions;
@@ -22,7 +23,8 @@ export function sharedQuestionsError(questions: BlueprintQuestions | undefined, 
   if (!questions) return undefined;
   const documentError = questionDocumentError({ questions });
   if (documentError) return documentError;
-  const names = new Set(components.map((component) => component.chartName));
+  // Built-in chart components take no Helm values, so they can't be targeted.
+  const names = new Set(components.filter((component) => !isBuiltinChartRepo(component.chartRepo)).map((component) => component.chartName));
   const check = (entries: BlueprintQuestion[]): boolean => entries.every((question) =>
     typeof question.component === 'string' && names.has(question.component) &&
     // Qualified variables are lodash paths, so the component must be a single path segment.
@@ -151,7 +153,8 @@ type QuestionGetters = { 'i18n/t': (key: string, args?: Record<string, unknown>)
 // embedded in its Blueprint entry. Chart-provided questions are not enforced:
 // their answers may come from the chart's own values.yaml, which isn't loaded here.
 export function componentQuestionErrors(component: BlueprintComponent, values: Record<string, unknown>, getters: QuestionGetters): string[] {
-  if (component.questions === undefined) return [];
+  // A built-in chart component has no values editor; the API rejects its questions.
+  if (component.questions === undefined || isBuiltinChartRepo(component.chartRepo)) return [];
   const source = componentQuestionSource(component);
   const documentError = questionDocumentError(source);
   if (documentError) return [getters['i18n/t'](`suseai.wizard.questions.${ documentError }`)];

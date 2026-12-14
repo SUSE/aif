@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Questions from '@shell/components/Questions';
 import Question from '@shell/components/Questions/Question';
-import { componentQuestionSource, questionDocumentError, questionValueErrors, sharedQuestionSource, sharedQuestionsError, shownQuestions, withQuestionDefaults } from '../blueprint-questions';
+import { componentQuestionErrors, componentQuestionSource, questionDocumentError, questionValueErrors, sharedQuestionSource, sharedQuestionsError, shownQuestions, withQuestionDefaults } from '../blueprint-questions';
 import type { BlueprintComponent } from '../../types/blueprint-types';
 
 const component: BlueprintComponent = {
@@ -22,6 +22,8 @@ describe('Blueprint question metadata and defaults', () => {
     expect(withQuestionDefaults(source, { app: {}, frontend: {} })).toEqual({ app: { enabled: true }, frontend: { replicas: 2 } });
     expect(questions.questions[0].variable).toBe('enabled');
     expect(sharedQuestionsError({ questions: [{ component: 'missing', variable: 'enabled' }] }, components)).toBe('questionsTargets');
+    const builtin = [{ chartRepo: 'aif-builtin', chartName: 'aif-overlay', chartVersion: '1.0.0' }];
+    expect(sharedQuestionsError({ questions: [{ component: 'aif-overlay', variable: 'x' }] }, builtin)).toBe('questionsTargets');
     const dotted = [{ chartRepo: 'repo', chartName: 'my.chart', chartVersion: '1.0.0' }];
     expect(sharedQuestionsError({ questions: [{ component: 'my.chart', variable: 'enabled' }] }, dotted)).toBe('questionsTargets');
     expect(sharedQuestionsError({ questions: [{ component: 'app', variable: '__proto__.polluted' }] }, components)).toBe('questionsVariables');
@@ -148,5 +150,18 @@ describe('Rancher Questions adapter failures', () => {
   it('fails closed when the shell rules throw', () => {
     vi.spyOn(Question.computed, 'rules').mockImplementation(() => { throw new Error('changed'); });
     expect(questionValueErrors(source, { v: 'set' }, getters)).toEqual(['suseai.wizard.questions.evaluationFailed']);
+  });
+});
+
+describe('componentQuestionErrors', () => {
+  const getters = { 'i18n/t': (key: string) => key };
+
+  it('ignores questions on a built-in chart component, which has no values editor', () => {
+    const builtin: BlueprintComponent = {
+      chartRepo: 'aif-builtin', chartName: 'aif-overlay', chartVersion: '1.0.0',
+      questions: { questions: [{ variable: 'required', type: 'string', required: true }] },
+    };
+    expect(componentQuestionErrors(builtin, {}, getters)).toEqual([]);
+    expect(componentQuestionErrors({ ...builtin, chartRepo: 'repo' }, {}, getters)).toEqual(['suseai.wizard.questions.required']);
   });
 });
