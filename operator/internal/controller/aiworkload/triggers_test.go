@@ -4,12 +4,49 @@ import (
 	"context"
 	"testing"
 
+	apixv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
 
 	aiplatformv1alpha1 "github.com/SUSE/aif-operator/api/v1alpha1"
 )
+
+func TestConfiguredUpgradeTriggerBeforeRender(t *testing.T) {
+	ctx := context.Background()
+	w := &aiplatformv1alpha1.AIWorkload{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "configured-upgrade", Namespace: "default",
+			Finalizers:  []string{aiWorkloadFinalizer},
+			Annotations: map[string]string{upgradeRequestAnnotation: "configured|2.0.0"},
+		},
+		Spec: aiplatformv1alpha1.AIWorkloadSpec{
+			Source: aiplatformv1alpha1.AIWorkloadSource{
+				SourceType: aiplatformv1alpha1.AIWorkloadSourceBlueprint,
+				Blueprint:  &aiplatformv1alpha1.BlueprintSource{Name: "rag", Version: "1.0.0"},
+			},
+			ComponentValues: []aiplatformv1alpha1.ComponentValueOverride{{
+				ComponentName: "ollama", Values: &apixv1.JSON{Raw: []byte(`{"replicas":3}`)},
+			}},
+		},
+	}
+	cl := fakeClient(w)
+	r := &AIWorkloadReconciler{Client: cl, Scheme: cl.Scheme(), Recorder: record.NewFakeRecorder(16)}
+	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: w.Name, Namespace: w.Namespace}})
+	if err != nil || !result.Requeue {
+		t.Fatalf("trigger should requeue before rendering (no Blueprint exists): %+v %v", result, err)
+	}
+	got := &aiplatformv1alpha1.AIWorkload{}
+	if err := cl.Get(ctx, types.NamespacedName{Name: w.Name, Namespace: w.Namespace}, got); err != nil {
+		t.Fatal(err)
+	}
+	op, ok := readJournal(got)
+	if !ok || got.Spec.Source.Blueprint.Version != "2.0.0" || op.IntentDigest != intentDigest(got.Spec) ||
+		string(got.Spec.ComponentValues[0].Values.Raw) != `{"replicas":3}` {
+		t.Fatalf("version, values and operation intent disagree: %+v", got)
+	}
+}
 
 func TestHandleTriggers(t *testing.T) {
 	ctx := context.Background()

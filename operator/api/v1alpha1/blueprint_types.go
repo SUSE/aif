@@ -108,6 +108,10 @@ type BlueprintComponent struct {
 	// Values are the Helm values for this component.
 	// +optional
 	Values *apixv1.JSON `json:"values,omitempty"`
+	// Questions replaces this chart's questions.yaml in the Blueprint UI.
+	// Omit to use chart questions; an empty questions array selects YAML only.
+	// +optional
+	Questions *BlueprintQuestions `json:"questions,omitempty"`
 	// TargetNamespace optionally pins this component to a fixed namespace.
 	// When empty, the AIWorkload's targetNamespace (from the install wizard) is used.
 	// Must be a valid DNS-1123 label (lowercase alphanumerics and '-', starting
@@ -199,6 +203,16 @@ type ComponentKustomizeGitRef struct {
 	Path string `json:"path"`
 }
 
+// BlueprintQuestions embeds a Rancher questions.yaml document.
+// +kubebuilder:pruning:PreserveUnknownFields
+type BlueprintQuestions struct {
+	// Questions contains Rancher question definitions, including nested subquestions.
+	Questions []map[string]apixv1.JSON `json:"questions"`
+	// ExtraFields preserves document metadata not interpreted by the operator.
+	// +optional
+	ExtraFields map[string]apixv1.JSON `json:"-"`
+}
+
 // BlueprintSpec defines the desired state of a Blueprint version.
 type BlueprintSpec struct {
 	// DisplayName is the human-readable name shared across all versions.
@@ -231,6 +245,10 @@ type BlueprintSpec struct {
 	// when its upgrade migrates data that older versions can't read. Empty means Allowed.
 	// +optional
 	Rollback RollbackPolicy `json:"rollback,omitempty"`
+	// Questions presents one shared install/manage form. Each question names
+	// its target component (chartName) and a variable path in that chart's values.
+	// +optional
+	Questions *BlueprintQuestions `json:"questions,omitempty"`
 	// Components are the Helm charts included in this blueprint. chartName is unique per blueprint.
 	// +kubebuilder:validation:MinItems=1
 	// +listType=map

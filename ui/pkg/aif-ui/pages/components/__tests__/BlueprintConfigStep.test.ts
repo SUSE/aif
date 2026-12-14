@@ -211,6 +211,12 @@ describe('BlueprintConfigStep built-in chart component', () => {
     expect(dispatched(store)).toEqual([]);
   });
 
+  it('does not block Review on a component with no values editor', async() => {
+    const wrapper = await mountStep(builtin());
+
+    expect(lastEmitted(wrapper, 'update:valid')).toBe(true);
+  });
+
   it('leaves an ordinary chart with its Values tab', async() => {
     const wrapper = await mountStep();
 

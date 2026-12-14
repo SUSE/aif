@@ -544,7 +544,7 @@ async function refreshVersions() {
 
 async function loadDefaultValues(options: { skipVersionInfoFetch?: boolean } = {}) {
   if (!store || !form.value.chartRepo || !form.value.chartName || !form.value.chartVersion) {
-    return;
+    return false;
   }
 
   loadingValues.value = true;
@@ -583,8 +583,10 @@ async function loadDefaultValues(options: { skipVersionInfoFetch?: boolean } = {
         error.value = 'No default values found for the selected version.';
       }
     }
+    return !error.value;
   } catch (e: any) {
     error.value = operatorErrorMessage(e, t, 'Failed to fetch default values.');
+    return false;
   } finally {
     loadingValues.value = false;
   }
@@ -598,9 +600,10 @@ async function loadDefaultValues(options: { skipVersionInfoFetch?: boolean } = {
  * after clicking "Load defaults" ships values with no imagePullSecrets and the
  * upgraded pods hit ImagePullBackOff.
  */
-async function onLoadDefaults() {
-  await loadDefaultValues();
+async function onLoadDefaults(onLoaded: (values: Record<string, unknown>) => void) {
+  const loaded = await loadDefaultValues();
   await resolvePullSecretNames();
+  if (loaded) onLoaded(form.value.values);
 }
 
 /**

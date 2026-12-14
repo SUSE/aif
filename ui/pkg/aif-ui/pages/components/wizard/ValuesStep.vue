@@ -23,11 +23,19 @@
           </button>
         </div>
 
+        <Banner v-if="metadataError" color="error">
+          {{ t(`suseai.wizard.questions.${metadataError}`, 'Invalid questions metadata.') }}
+        </Banner>
+        <Banner v-if="validationErrors.length || yamlError" color="error">
+          <div v-if="yamlError">{{ t('suseai.wizard.questions.yamlInvalid', 'Values must be a valid YAML mapping. Fix the YAML before continuing.') }}</div>
+          <div v-for="(error, idx) in validationErrors" :key="idx">{{ error }}</div>
+        </Banner>
+
         <button
           class="btn btn-sm role-secondary"
           type="button"
           :disabled="loadingValues"
-          @click="emit('load-defaults')"
+          @click="loadDefaults"
         >
           <i v-if="loadingValues" class="icon icon-spinner icon-spin" aria-hidden="true" />
           Load defaults
@@ -48,13 +56,14 @@
             class="questions-tabs"
           >
             <Questions
-              v-model:value="localValues"
+              :key="defaultsGeneration"
+              v-model:value="draft"
               emit
               tabbed="multiple"
               :mode="normalizedMode"
               :in-store="inStoreValue"
               :target-namespace="targetNamespace"
-              :source="questionsSource"
+              :source="rendererSource"
               :ignore-variables="ignoreVariables"
               @updated="handleQuestionsUpdated"
             />
@@ -67,10 +76,11 @@
 
       <YamlEditor
         v-else
-        v-model:value="localValues"
-        :as-object="true"
+        :key="yamlGeneration"
+        :value="yamlText"
+        :as-object="false"
         class="values-editor"
-        @update:value="handleYamlUpdate"
+        @update:value="handleYamlInput"
       />
     </div>
 
@@ -81,13 +91,16 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, ref, watch } from 'vue';
+import { computed, ref, watch, getCurrentInstance, onBeforeUnmount } from 'vue';
+import { cloneDeep, isEqual, isPlainObject } from 'lodash';
+import yaml from 'js-yaml';
 import YamlEditor from '@shell/components/YamlEditor';
 import { useT } from '../../../composables/useT';
 import Questions from '@shell/components/Questions';
 import Loading from '@shell/components/Loading';
 import Tabbed from '@shell/components/Tabbed';
 import { Banner } from '@components/Banner';
+import { questionDocumentError, questionValueErrors, withQuestionDefaults } from '../../../utils/blueprint-questions';
 
 interface Props {
   values: Record<string, any>;
@@ -103,54 +116,130 @@ interface Props {
   targetNamespace: string;
   mode: string;
   inStore: string | null;
+  validateQuestions?: boolean;
+  initializeDefaults?: boolean;
 }
 
 interface Emits {
   (e: 'update:values', values: Record<string, any>): void;
-  (e: 'load-defaults'): void;
+  (e: 'load-defaults', onLoaded: (values: Record<string, unknown>) => void): void;
   (e: 'values-edited'): void;
+  (e: 'update:valid', valid: boolean): void;
 }
 
 const props = defineProps<Props>();
 const emit = defineEmits<Emits>();
 
 const t = useT();
+const store = getCurrentInstance()!.proxy!.$store;
 
 const viewMode = ref<'form' | 'yaml'>(props.hasQuestions ? 'form' : 'yaml');
+const viewSelected = ref(false);
+const yamlText = ref(yaml.dump(props.values));
+let yamlSnapshot: Record<string, unknown> | undefined = cloneDeep(props.values);
+const yamlError = ref(false);
+const yamlGeneration = ref(0);
+const defaultsGeneration = ref(0);
+const metadataError = computed(() => questionDocumentError(props.questionsSource));
+const safeSource = computed(() => metadataError.value ? null : props.questionsSource);
+// The renderer annotates definitions with grouping/depth information.
+const rendererSource = computed(() => cloneDeep(safeSource.value));
+// Rancher's Questions edits its value in place, so it gets a private copy;
+// changes leave as fresh objects and the parent's state is never mutated.
+const draft = ref<Record<string, any>>(cloneDeep(props.values));
+let lastEmitted: Record<string, any> = cloneDeep(props.values);
+
+function emitDraft() {
+  if (isEqual(draft.value, lastEmitted)) return;
+  lastEmitted = cloneDeep(draft.value);
+  emit('update:values', cloneDeep(draft.value));
+}
+
+watch(() => props.values, (value) => {
+  lastEmitted = cloneDeep(value);
+  if (!isEqual(value, draft.value)) draft.value = cloneDeep(value);
+}, { deep: true });
+
+watch(draft, (value) => {
+  if (!yamlError.value && !isEqual(yamlSnapshot, value)) {
+    yamlText.value = yaml.dump(value);
+    yamlSnapshot = cloneDeep(value);
+    // The shell editor reads its value on mount, not on subsequent prop changes.
+    yamlGeneration.value++;
+  }
+  emitDraft();
+}, { deep: true });
+
+const validationErrors = computed(() => props.validateQuestions
+  ? questionValueErrors(safeSource.value, draft.value, store.getters) : []);
+const valid = computed(() => !metadataError.value && !yamlError.value && validationErrors.value.length === 0);
+watch(valid, (value) => emit('update:valid', value), { immediate: true });
+// An unmounted editor holds no draft, so it no longer blocks; the parent keeps
+// the last values that parsed.
+onBeforeUnmount(() => emit('update:valid', true));
+
+let initializedQuestions: unknown;
+watch(() => props.questionsSource, (source) => {
+  if (!props.initializeDefaults || !source || metadataError.value) return;
+  if (isEqual(initializedQuestions, source.questions)) return;
+  initializedQuestions = cloneDeep(source.questions);
+  draft.value = withQuestionDefaults(source, draft.value);
+}, { immediate: true });
 const normalizedMode = computed(() => props.mode === 'install' ? 'create' : 'edit');
 const inStoreValue = computed(() => props.inStore || 'cluster');
 
-const localValues = computed({
-  get: () => props.values,
-  set: (value: Record<string, any>) => {
-    emit('update:values', value);
-  }
-});
-
-const showFormView = computed(() => props.hasQuestions && viewMode.value === 'form');
+const showFormView = computed(() => props.hasQuestions && !metadataError.value && viewMode.value === 'form');
 
 watch(() => props.hasQuestions, (val) => {
   if (!val && viewMode.value === 'form') {
     viewMode.value = 'yaml';
-  } else if (val && viewMode.value === 'yaml') {
+  } else if (val && !viewSelected.value) {
     viewMode.value = 'form';
   }
 });
 
 function setViewMode(mode: 'form' | 'yaml') {
+  if (yamlError.value && mode === 'form') return;
   if (mode === 'form' && !props.hasQuestions) {
     return;
   }
   viewMode.value = mode;
+  viewSelected.value = true;
 }
 
-function handleYamlUpdate(value: Record<string, any>) {
-  emit('update:values', value);
-  emit('values-edited');
+function handleYamlInput(text: string) {
+  yamlText.value = text;
+  let value: unknown;
+  try {
+    value = yaml.load(text);
+  } catch {
+    // Parser messages can contain secret-valued YAML; show a generic error.
+    yamlError.value = true;
+    return;
+  }
+  yamlError.value = !isPlainObject(value);
+  if (!yamlError.value) {
+    yamlSnapshot = cloneDeep(value as Record<string, unknown>);
+    draft.value = cloneDeep(value as Record<string, unknown>);
+    emitDraft();
+    emit('values-edited');
+  }
 }
 
 function handleQuestionsUpdated() {
+  emitDraft();
   emit('values-edited');
+}
+
+function loadDefaults() {
+  // Only a successful replacement may discard invalid editor drafts.
+  emit('load-defaults', (values) => {
+    yamlError.value = false;
+    yamlText.value = yaml.dump(values);
+    yamlSnapshot = cloneDeep(values);
+    yamlGeneration.value++;
+    defaultsGeneration.value++;
+  });
 }
 </script>
 

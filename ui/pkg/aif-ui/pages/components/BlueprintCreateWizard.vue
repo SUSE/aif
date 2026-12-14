@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { ref, computed, getCurrentInstance, defineAsyncComponent } from 'vue';
+import { ref, computed, watch, getCurrentInstance, defineAsyncComponent } from 'vue';
 import { useT } from '../../composables/useT';
 import { provideKustomizeDrafts } from '../../composables/useKustomizeDrafts';
 import { Banner } from '@components/Banner';
@@ -35,6 +35,9 @@ const cluster = (route?.params?.cluster as string) || '_';
 const error      = ref<string | null>(null);
 const submitting = ref(false);
 const currentStep = ref(0);
+const configurationValid = ref(false);
+const configurationVisited = ref(false);
+watch(currentStep, (step) => { if (step >= 2) configurationVisited.value = true; });
 
 const basicInfo = ref<BlueprintBasicInfo>({
   displayName:   props.prefill?.displayName || '',
@@ -93,7 +96,7 @@ const wizardSteps = computed(() => [
     ready: basicInfo.value.displayName.trim() !== '' && SEMVER_PATTERN.test(basicInfo.value.version),
   },
   { label: t('suseai.wizard.steps.configuration', 'Configuration'),   ready: componentsValid.value },
-  { label: t('suseai.wizard.steps.review', 'Review'),                 ready: componentsValid.value && configError.value === null },
+  { label: t('suseai.wizard.steps.review', 'Review'),                 ready: componentsValid.value && configError.value === null && configurationValid.value },
 ]);
 
 function nextStep() {
@@ -113,6 +116,7 @@ function onCancel() {
 }
 
 async function onCreate() {
+  if (!configurationValid.value) return;
   submitting.value = true;
   error.value = null;
   if (!namespacesValid.value) {
@@ -192,12 +196,15 @@ const reviewForm = computed<BlueprintSpec>(() => buildBlueprintSpec(basicInfo.va
           @update:components="components = $event"
         />
         <BlueprintConfigStep
-          v-else-if="currentStep === 2"
+          v-if="configurationVisited"
+          v-show="currentStep === 2"
+          :key="components.map((component) => `${component.chartRepo}/${component.chartName}/${component.chartVersion}`).join('|')"
           :components="components"
           @update:components="components = $event"
+          @update:valid="configurationValid = $event"
         />
         <BlueprintReviewCreateStep
-          v-else-if="currentStep === 3"
+          v-if="currentStep === 3"
           :form="reviewForm"
           :is-edit="!!props.editName"
         />

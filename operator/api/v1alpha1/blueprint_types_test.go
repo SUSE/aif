@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -72,6 +73,43 @@ func TestBlueprintComponentTargetNamespaceJSON(t *testing.T) {
 	empty, _ := json.Marshal(BlueprintComponent{ChartRepo: "r", ChartName: "n", ChartVersion: "1.0.0"})
 	if string(empty) == "" || jsonHasKey(empty, "targetNamespace") {
 		t.Errorf("expected targetNamespace omitted when empty, got %s", empty)
+	}
+}
+
+func TestBlueprintSharedQuestionsRoundTrip(t *testing.T) {
+	raw := []byte(`{"displayName":"Example","version":"1.0.0","questions":{"questions":[{"component":"backend","variable":"replicaCount","type":"int","default":2}]},"components":[{"chartRepo":"r","chartName":"backend","chartVersion":"1.0.0"}]}`)
+	var spec BlueprintSpec
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	copy := spec.DeepCopy()
+	copy.Questions.Questions[0]["component"] = apixv1.JSON{Raw: []byte(`"frontend"`)}
+	if string(spec.Questions.Questions[0]["component"].Raw) != `"backend"` {
+		t.Fatal("deep copy mutated original question target")
+	}
+	encoded, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(encoded, &result); err != nil {
+		t.Fatal(err)
+	}
+	question := result["questions"].(map[string]any)["questions"].([]any)[0].(map[string]any)
+	if question["component"] != "backend" || question["default"] != float64(2) {
+		t.Fatalf("shared question lost during round trip: %s", encoded)
+	}
+	crdData, err := os.ReadFile("../../config/crd/bases/ai-factory.suse.com_blueprints.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd apixv1.CustomResourceDefinition
+	if err := yaml.Unmarshal(crdData, &crd); err != nil {
+		t.Fatal(err)
+	}
+	shared := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties["questions"]
+	if shared.XPreserveUnknownFields == nil || !*shared.XPreserveUnknownFields || shared.Properties["questions"].Items == nil {
+		t.Fatal("CRD does not preserve shared question target and renderer metadata")
 	}
 }
 
@@ -164,5 +202,49 @@ func TestComponentValuesFrom_CEL(t *testing.T) {
 				t.Fatalf("want rejection %q, got %v", msg, errs)
 			}
 		})
+	}
+}
+
+func TestBlueprintQuestionsRoundTripAndDeepCopy(t *testing.T) {
+	raw := `{"questions":{"questions":[{"variable":"gpu.enabled","type":"boolean","default":false,"subquestions":[{"variable":"gpu.count","default":1,"custom":{"options":["a","b"]}}]}],"rancher_min_version":"2.10.0"}}`
+	var component BlueprintComponent
+	if err := json.Unmarshal([]byte(raw), &component); err != nil {
+		t.Fatal(err)
+	}
+	copy := component.DeepCopy()
+	copy.Questions.Questions[0]["default"].Raw[0] = 't'
+	if string(component.Questions.Questions[0]["default"].Raw) != "false" {
+		t.Fatal("deep copy shared question data")
+	}
+	got, err := json.Marshal(component)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after map[string]any
+	if err := json.Unmarshal([]byte(raw), &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(got, &after); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before["questions"], after["questions"]) {
+		t.Fatalf("question document changed: %s", got)
+	}
+}
+
+func TestBlueprintQuestionsInvalidDocuments(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"questions":null}`, `{"questions":{}}`, `{"questions":[null]}`, `{"questions":["wrong"]}`} {
+		var questions BlueprintQuestions
+		if err := json.Unmarshal([]byte(raw), &questions); err == nil {
+			t.Errorf("accepted invalid document %s", raw)
+		}
+	}
+	var component BlueprintComponent
+	if err := json.Unmarshal([]byte(`{"questions":{"questions":[]}}`), &component); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(component)
+	if err != nil || component.Questions == nil || !jsonHasKey(data, "questions") {
+		t.Fatalf("explicit empty document lost: %s, %v", data, err)
 	}
 }

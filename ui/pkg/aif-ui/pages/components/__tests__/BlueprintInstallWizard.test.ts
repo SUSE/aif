@@ -9,12 +9,17 @@ import yaml from 'js-yaml';
 import BlueprintInstallWizard from '../BlueprintInstallWizard.vue';
 import BlueprintInstallBasicInfoStep from '../wizard/BlueprintInstallBasicInfoStep.vue';
 import BlueprintCustomizeStep from '../wizard/BlueprintCustomizeStep.vue';
+import BlueprintQuestionsStep from '../wizard/BlueprintQuestionsStep.vue';
 import TargetStep from '../wizard/TargetStep.vue';
 import { getBlueprint } from '../../../utils/blueprint-api';
 import { listAIWorkloads, getRegistryStatus, getCapabilities } from '../../../utils/operator-api';
 import { fetchUserNamespaces } from '../../../services/rancher-apps';
 import { listCatalogApps } from '../../../services/cluster-service';
 
+vi.mock('@shell/components/YamlEditor', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@shell/components/YamlEditor')>(),
+  default: { template: '<textarea />' },
+}));
 vi.mock('../../../utils/blueprint-api', async (original) => ({
   ...await original<typeof import('../../../utils/blueprint-api')>(), getBlueprint: vi.fn(),
 }));
@@ -50,7 +55,7 @@ async function setup(mode: 'install' | 'manage' = 'install', query: Record<strin
       config: { globalProperties: { $store: store, $route: route, $router: router } as unknown as ComponentCustomProperties },
       directives: { 'clean-html': {} },
       stubs:      {
-        TargetStep: true, BlueprintCustomizeStep: true, RouterLink: true, Loading: true, Banner: { template: '<div><slot /></div>' }, t: true,
+        TargetStep: true, BlueprintQuestionsStep: true, BlueprintCustomizeStep: true, RouterLink: true, Loading: true, YamlEditor: true, Banner: { template: '<div><slot /></div>' }, t: true,
       },
     },
   });
@@ -74,6 +79,49 @@ beforeEach(() => {
 afterEach(() => mounted.splice(0).forEach((wrapper) => wrapper.unmount()));
 
 describe('blueprint install wizard namespace', () => {
+  it('shows shared setup before component configuration and carries its overrides through review', async () => {
+    vi.mocked(getBlueprint).mockResolvedValue({ spec: {
+      displayName: 'My Blueprint',
+      questions: { questions: [{ component: 'backend', variable: 'replicas', type: 'int', required: true }] },
+      components: [{ chartName: 'backend', chartRepo: 'repo', chartVersion: '1.0.0' }],
+    } } as any);
+    const wrapper = await setup();
+    await button(wrapper, 'Next').trigger('click');
+    await button(wrapper, 'Next').trigger('click');
+    expect(wrapper.findComponent(BlueprintQuestionsStep).exists()).toBe(true);
+    expect(button(wrapper, 'Next').attributes('disabled')).toBeDefined();
+    wrapper.findComponent(BlueprintQuestionsStep).vm.$emit('update:modelValue', [{ componentName: 'backend', values: { replicas: 3 } }]);
+    wrapper.findComponent(BlueprintQuestionsStep).vm.$emit('update:valid', true);
+    await flushPromises();
+    await button(wrapper, 'Next').trigger('click');
+    expect(wrapper.findComponent(BlueprintCustomizeStep).props('modelValue')).toEqual([{ componentName: 'backend', values: { replicas: 3 } }]);
+    await button(wrapper, 'Previous').trigger('click');
+    expect(wrapper.findComponent(BlueprintQuestionsStep).props('modelValue')).toEqual([{ componentName: 'backend', values: { replicas: 3 } }]);
+  });
+
+  it('blocks Review when Configuration clears a required shared answer', async () => {
+    vi.mocked(getBlueprint).mockResolvedValue({ spec: {
+      displayName: 'My Blueprint',
+      questions: { questions: [{ component: 'backend', variable: 'replicas', type: 'int', required: true }] },
+      components: [{ chartName: 'backend', chartRepo: 'repo', chartVersion: '1.0.0' }],
+    } } as any);
+    const wrapper = await setup();
+    await button(wrapper, 'Next').trigger('click');
+    wrapper.findComponent(TargetStep).vm.$emit('update:clusters', ['local']);
+    await flushPromises();
+    await button(wrapper, 'Next').trigger('click');
+    wrapper.findComponent(BlueprintQuestionsStep).vm.$emit('update:modelValue', [{ componentName: 'backend', values: { replicas: 3 } }]);
+    await flushPromises();
+    await button(wrapper, 'Next').trigger('click');
+    const configuration = wrapper.findComponent(BlueprintCustomizeStep);
+    expect(configuration.exists()).toBe(true);
+    expect(wrapper.findComponent(BlueprintQuestionsStep).exists()).toBe(false);
+    expect(button(wrapper, 'Next').attributes('disabled')).toBeUndefined();
+    configuration.vm.$emit('update:modelValue', []);
+    await flushPromises();
+    expect(button(wrapper, 'Next').attributes('disabled')).toBeDefined();
+  });
+
   it('suggests one random namespace and keeps it when the step re-mounts', async () => {
     const wrapper = await setup();
     const suggested = namespaceInput(wrapper);
