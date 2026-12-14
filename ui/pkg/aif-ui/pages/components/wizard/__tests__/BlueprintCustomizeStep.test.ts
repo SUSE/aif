@@ -341,4 +341,12 @@ describe('Blueprint component questions with the Rancher renderer', () => {
     expect(wrapper.find('[data-testid="string-input-chartOnly"]').exists()).toBe(true);
     expect(wrapper.findAll('textarea')).toHaveLength(1);
   });
+
+  it('does not block on required chart questions answered by the chart values.yaml', async () => {
+    const dispatch = vi.fn().mockImplementation(async (action: string) => action === 'catalog/getVersionInfo'
+      ? { questions: { questions: [{ variable: 'fromChartValues', type: 'string', required: true }] } } : undefined);
+    const { questions: _questions, ...withoutQuestions } = component;
+    const { wrapper } = await setup([withoutQuestions], [], dispatch);
+    expect(latestValid(wrapper)).toBe(true);
+  });
 });

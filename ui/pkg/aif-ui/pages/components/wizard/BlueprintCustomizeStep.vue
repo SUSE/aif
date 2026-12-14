@@ -123,7 +123,7 @@
               :questions-loading="!!questionsLoadingMap[comp.chartName]"
               :ignore-variables="[]"
               :target-namespace="comp.targetNamespace || targetNamespace"
-              validate-questions
+              :validate-questions="comp.questions !== undefined"
               :mode="mode"
               :in-store="'cluster'"
               @update:values="onValuesUpdate(comp.chartName, $event)"
@@ -417,7 +417,10 @@ function onValuesUpdate(chartName: string, newValues: Record<string, any>) {
 }
 
 function loadDefaults(chartName: string, onLoaded: (values: Record<string, unknown>) => void) {
-  const values = withQuestionDefaults(sources.value[chartName], blueprintDefaults.value[chartName] || {});
+  // Only Blueprint-embedded questions apply defaults; chart questions rely on the chart's values.yaml.
+  const embedded = props.components.find((component) => component.chartName === chartName)?.questions !== undefined;
+  const seed = cloneDeep(blueprintDefaults.value[chartName] || {});
+  const values = embedded ? withQuestionDefaults(sources.value[chartName], seed) : seed;
   onValuesUpdate(chartName, values);
   onLoaded(values);
 }
