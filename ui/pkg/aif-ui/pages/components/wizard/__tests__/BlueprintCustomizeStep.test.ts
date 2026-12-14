@@ -184,10 +184,6 @@ describe('Blueprint component questions with the Rancher renderer', () => {
     expect(latestValid(wrapper)).toBe(false);
     await wrapper.get('[data-testid="int-input-gpu.count"] input').setValue('2');
     expect(latestValid(wrapper)).toBe(true);
-    await wrapper.get('[data-testid="int-input-gpu.count"] input').setValue('');
-    expect(latestValid(wrapper)).toBe(false);
-    await wrapper.get('[data-testid="int-input-gpu.count"] input').setValue('2');
-    expect(latestValid(wrapper)).toBe(true);
     await wrapper.get('[data-testid="boolean-input-gpu.enabled"] input').setValue(false);
     await flushPromises();
     expect(submitted(wrapper)[0].values?.gpu).toEqual({ enabled: false });
@@ -217,48 +213,19 @@ describe('Blueprint component questions with the Rancher renderer', () => {
     });
   });
 
-  it.each(['int', 'float'])('clears optional %s answers without retaining stale numbers or restoring defaults', async (type) => {
+  it.each(['int', 'float'])('keeps the last valid %s answer while a draft cannot be parsed, as Rancher does', async (type) => {
     const numeric: BlueprintComponent = {
       chartRepo: 'repo', chartName: 'numeric', chartVersion: '1.0.0',
-      values: { optional: 3, required: 2, untouched: { array: [1, 2] } },
-      questions: { questions: [
-        { variable: 'optional', type, default: 4, min: 0 },
-        { variable: 'required', type, required: true },
-      ] },
+      values: { count: 3 },
+      questions: { questions: [{ variable: 'count', type, required: true }] },
     };
     const { wrapper } = await setup([numeric]);
-    const input = () => wrapper.get(`[data-testid="${type}-input-optional"] input`);
-    const required = () => wrapper.get(`[data-testid="${type}-input-required"] input`);
-    const switchView = (view: string) => wrapper.getComponent(ValuesStep).findAll('button').find((button) => button.text() === view)!.trigger('click');
-
-    await input().setValue('');
-    expect(latestValid(wrapper)).toBe(true);
-    expect(submitted(wrapper)).toEqual([{ componentName: 'numeric', values: { optional: null } }]);
-    await switchView('YAML');
-    expect(yaml.load(wrapper.get('textarea').element.value)).toEqual({ ...numeric.values, optional: null });
-    await switchView('Form');
-    expect((input().element as HTMLInputElement).value).toBe('');
-
-    await required().setValue('');
-    expect(latestValid(wrapper)).toBe(false);
-    expect(submitted(wrapper)[0].values?.required).toBeNull();
-    await required().setValue('2');
-    expect(latestValid(wrapper)).toBe(true);
-
-    for (const draft of ['invalid', '3invalid', ...(type === 'int' ? ['1.5'] : [])]) {
-      await input().setValue(draft);
-      expect(latestValid(wrapper)).toBe(false);
-      await switchView('YAML');
-      expect(wrapper.find('textarea').exists()).toBe(false);
-    }
-    await input().setValue(type === 'int' ? '0' : '0.5');
-    expect(latestValid(wrapper)).toBe(true);
-    expect(submitted(wrapper)[0].values?.optional).toBe(type === 'int' ? 0 : 0.5);
-
+    const input = () => wrapper.get(`[data-testid="${type}-input-count"] input`);
+    await input().setValue('5');
+    expect(submitted(wrapper)).toEqual([{ componentName: 'numeric', values: { count: 5 } }]);
     await input().setValue('invalid');
-    await switchView('Load defaults');
+    expect(submitted(wrapper)).toEqual([{ componentName: 'numeric', values: { count: 5 } }]);
     expect(latestValid(wrapper)).toBe(true);
-    expect((input().element as HTMLInputElement).value).toBe('3');
   });
 
   it('keeps invalid authoring YAML blocked through a pending and failed defaults reload, then recovers on success', async () => {

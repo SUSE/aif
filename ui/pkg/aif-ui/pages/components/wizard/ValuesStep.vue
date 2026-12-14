@@ -43,7 +43,7 @@
       </div>
     </div>
 
-    <div class="values-body" @input.capture="trackNumericInput">
+    <div class="values-body">
       <div v-if="showFormView" class="form-container">
         <Loading v-if="questionsLoading" class="questions-loading" />
         <template v-else>
@@ -92,7 +92,7 @@
 
 <script lang="ts" setup>
 import { computed, ref, watch, getCurrentInstance } from 'vue';
-import { cloneDeep, isEqual, isPlainObject, set } from 'lodash';
+import { cloneDeep, isEqual, isPlainObject } from 'lodash';
 import yaml from 'js-yaml';
 import YamlEditor from '@shell/components/YamlEditor';
 import { useT } from '../../../composables/useT';
@@ -100,7 +100,7 @@ import Questions from '@shell/components/Questions';
 import Loading from '@shell/components/Loading';
 import Tabbed from '@shell/components/Tabbed';
 import { Banner } from '@components/Banner';
-import { questionDocumentError, questionValueErrors, shownQuestions, withQuestionDefaults } from '../../../utils/blueprint-questions';
+import { questionDocumentError, questionValueErrors, withQuestionDefaults } from '../../../utils/blueprint-questions';
 
 interface Props {
   values: Record<string, any>;
@@ -140,21 +140,16 @@ let yamlSnapshot: Record<string, unknown> | undefined = cloneDeep(props.values);
 const yamlError = ref(false);
 const yamlGeneration = ref(0);
 const defaultsGeneration = ref(0);
-const invalidNumbers = ref(new Set<string>());
 const metadataError = computed(() => questionDocumentError(props.questionsSource));
 const safeSource = computed(() => metadataError.value ? null : props.questionsSource);
 // The renderer annotates definitions with grouping/depth information.
 const rendererSource = computed(() => cloneDeep(safeSource.value));
 const validationErrors = computed(() => props.validateQuestions
-  ? questionValueErrors(safeSource.value, props.values, store.getters, invalidNumbers.value) : []);
+  ? questionValueErrors(safeSource.value, props.values, store.getters) : []);
 const valid = computed(() => !metadataError.value && !yamlError.value && validationErrors.value.length === 0);
 watch(valid, (value) => emit('update:valid', value), { immediate: true });
 
 watch(() => props.values, (value) => {
-  if (invalidNumbers.value.size && safeSource.value) {
-    const visible = new Set(shownQuestions(safeSource.value, value).map((question) => question.variable));
-    invalidNumbers.value = new Set([...invalidNumbers.value].filter((variable) => visible.has(variable)));
-  }
   if (!yamlError.value && !isEqual(yamlSnapshot, value)) {
     yamlText.value = yaml.dump(value);
     yamlSnapshot = cloneDeep(value);
@@ -194,7 +189,6 @@ watch(() => props.hasQuestions, (val) => {
 
 function setViewMode(mode: 'form' | 'yaml') {
   if (yamlError.value && mode === 'form') return;
-  if (invalidNumbers.value.size && mode === 'yaml') return;
   if (mode === 'form' && !props.hasQuestions) {
     return;
   }
@@ -225,38 +219,10 @@ function handleQuestionsUpdated() {
   emit('values-edited');
 }
 
-function trackNumericInput(event: Event) {
-  if (!props.validateQuestions || !(event.target instanceof HTMLInputElement)) return;
-  const row = event.target.closest('[data-testid^="int-row-"], [data-testid^="float-row-"]');
-  const id = row?.getAttribute('data-testid');
-  if (!id) return;
-  const integer = id.startsWith('int-row-');
-  const variable = id.slice(integer ? 'int-row-'.length : 'float-row-'.length);
-  if (event.target.value.trim() === '') {
-    invalidNumbers.value = new Set([...invalidNumbers.value].filter((path) => path !== variable));
-    const values = cloneDeep(props.values);
-    // Keep an explicit empty answer so defaults cannot restore the old number.
-    set(values, variable, null);
-    emit('update:values', values);
-    emit('values-edited');
-    return;
-  }
-  const value = Number(event.target.value);
-  const parsed = integer ? Number.parseInt(event.target.value, 10) : Number.parseFloat(event.target.value);
-  const validNumber = event.target.value.trim() !== '' && Number.isFinite(value) && parsed === value && (!integer || Number.isInteger(value));
-  // Rancher's numeric inputs suppress invalid edits instead of emitting them.
-  // Track that draft state so a stale valid model cannot pass wizard validation.
-  const next = new Set(invalidNumbers.value);
-  if (validNumber) next.delete(variable);
-  else next.add(variable);
-  invalidNumbers.value = next;
-}
-
 function loadDefaults() {
   // Only a successful replacement may discard invalid editor drafts.
   emit('load-defaults', (values) => {
     yamlError.value = false;
-    invalidNumbers.value = new Set();
     yamlText.value = yaml.dump(values);
     yamlSnapshot = cloneDeep(values);
     yamlGeneration.value++;

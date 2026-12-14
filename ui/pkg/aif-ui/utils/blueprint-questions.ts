@@ -91,17 +91,12 @@ export function questionValueErrors(
   source: QuestionSource | null,
   values: Record<string, unknown>,
   getters: { 'i18n/t': (key: string, args?: Record<string, unknown>) => string; [key: string]: unknown },
-  invalidNumbers: ReadonlySet<string> = new Set(),
 ): string[] {
   if (!source?.questions || questionDocumentError(source)) return [];
   const errors: string[] = [];
   for (const question of shownQuestions(source, values)) {
     const value = get(values, question.variable);
     const label = String(question.label || question.variable);
-    if (invalidNumbers.has(question.variable)) {
-      errors.push(getters['i18n/t']('suseai.wizard.questions.invalid', { label }));
-      continue;
-    }
     const empty = value === undefined || value === null || value === '' || (Array.isArray(value) && !value.length);
     if (question.required && empty) {
       errors.push(getters['i18n/t']('suseai.wizard.questions.required', { label }));
