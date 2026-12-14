@@ -59,7 +59,11 @@ export function questionDocumentError(source: QuestionSource | null): string | u
   return check(source.questions.questions) ? undefined : 'questionsVariables';
 }
 
-export function shownQuestions(source: QuestionSource, values: Record<string, unknown>): BlueprintQuestion[] {
+// The functions below borrow Rancher's Questions internals so the wizard
+// matches what the renderer shows. Contract tests pin that behavior; if a shell
+// upgrade changes the internals, these return null and callers fail closed.
+
+export function shownQuestions(source: QuestionSource, values: Record<string, unknown>): BlueprintQuestion[] | null {
   // Use Rancher's own conditional/subquestion evaluator, including legacy show_if.
   const context = {
     ...Questions.methods,
@@ -68,7 +72,22 @@ export function shownQuestions(source: QuestionSource, values: Record<string, un
     ignoreVariables: [],
     valueGeneration: 0,
   };
-  return Questions.computed.shownQuestions.call(context);
+  try {
+    const shown = Questions.computed.shownQuestions.call(context);
+    return Array.isArray(shown) ? shown : null;
+  } catch {
+    return null;
+  }
+}
+
+function questionRuleErrors(question: BlueprintQuestion, label: string, value: unknown, getters: Record<string, unknown>): string[] | null {
+  try {
+    const rules = Question.computed.rules.call({ question, displayLabel: label, $store: { getters } });
+    if (!Array.isArray(rules)) return null;
+    return rules.flatMap((rule: (value: unknown) => string[]) => rule(value));
+  } catch {
+    return null;
+  }
 }
 
 export function withQuestionDefaults(source: QuestionSource | null, values: Record<string, unknown>): Record<string, unknown> {
@@ -77,7 +96,9 @@ export function withQuestionDefaults(source: QuestionSource | null, values: Reco
   // A default can reveal another question; iterate to a fixed point.
   for (;;) {
     const before = cloneDeep(result);
-    for (const question of shownQuestions(source, result)) {
+    const shown = shownQuestions(source, result);
+    if (!shown) return result;
+    for (const question of shown) {
       if (get(result, question.variable) !== undefined || question.default === undefined) continue;
       const value = question.type === 'boolean' && typeof question.default === 'string'
         ? question.default === 'true' : cloneDeep(question.default);
@@ -93,8 +114,10 @@ export function questionValueErrors(
   getters: { 'i18n/t': (key: string, args?: Record<string, unknown>) => string; [key: string]: unknown },
 ): string[] {
   if (!source?.questions || questionDocumentError(source)) return [];
+  const shown = shownQuestions(source, values);
+  if (!shown) return [getters['i18n/t']('suseai.wizard.questions.evaluationFailed')];
   const errors: string[] = [];
-  for (const question of shownQuestions(source, values)) {
+  for (const question of shown) {
     const value = get(values, question.variable);
     const label = String(question.label || question.variable);
     const empty = value === undefined || value === null || value === '' || (Array.isArray(value) && !value.length);
@@ -112,8 +135,9 @@ export function questionValueErrors(
         ((type === 'enum' || type === 'radio') && options && !answers.every((answer) => options.includes(answer)))) {
       errors.push(getters['i18n/t']('suseai.wizard.questions.invalid', { label }));
     }
-    const rules = Question.computed.rules.call({ question, displayLabel: label, $store: { getters } });
-    for (const rule of rules) errors.push(...rule(value));
+    const ruleErrors = questionRuleErrors(question, label, value, getters);
+    if (!ruleErrors) return [getters['i18n/t']('suseai.wizard.questions.evaluationFailed')];
+    errors.push(...ruleErrors);
     if (typeof question.max_length === 'number') {
       errors.push(...validateLength(value, { maxLength: question.max_length, type: type || '' }, label, getters));
     }

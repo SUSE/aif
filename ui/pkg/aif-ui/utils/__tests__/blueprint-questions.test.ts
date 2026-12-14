@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { componentQuestionSource, questionDocumentError, questionValueErrors, sharedQuestionSource, sharedQuestionsError, withQuestionDefaults } from '../blueprint-questions';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import Questions from '@shell/components/Questions';
+import Question from '@shell/components/Questions/Question';
+import { componentQuestionSource, questionDocumentError, questionValueErrors, sharedQuestionSource, sharedQuestionsError, shownQuestions, withQuestionDefaults } from '../blueprint-questions';
 import type { BlueprintComponent } from '../../types/blueprint-types';
 
 const component: BlueprintComponent = {
@@ -74,5 +76,77 @@ describe('Blueprint question metadata and defaults', () => {
     const source = { questions: { questions: [{ variable: 'name', type: 'string', max_length: 3 }] } };
     const getters = { 'i18n/t': (key: string) => key };
     expect(questionValueErrors(source, { name: 'long' }, getters)).toEqual(['validation.stringLength.max']);
+  });
+});
+
+// These run against the real, unmocked Rancher shell. They pin the internals
+// blueprint-questions borrows, so a shell upgrade that changes them fails here.
+describe('Rancher Questions contract', () => {
+  const getters = { 'i18n/t': (key: string) => key };
+  const shown = (questions: Record<string, unknown>[], values: Record<string, unknown>) => shownQuestions(
+    { questions: { questions: questions as { variable: string }[] } }, values,
+  )?.map((question) => question.variable);
+
+  it('evaluates show_if with && and != over nested values', () => {
+    const questions = [
+      { variable: 'a.enabled', type: 'boolean' },
+      { variable: 'a.mode', type: 'string' },
+      { variable: 'both', show_if: 'a.enabled=true&&a.mode=fast' },
+      { variable: 'notSlow', show_if: 'a.mode!=slow' },
+    ];
+    expect(shown(questions, { a: { enabled: true, mode: 'fast' } })).toEqual(['a.enabled', 'a.mode', 'both', 'notSlow']);
+    expect(shown(questions, { a: { enabled: false, mode: 'slow' } })).toEqual(['a.enabled', 'a.mode']);
+  });
+
+  it('evaluates legacy show_if values containing hyphens', () => {
+    const questions = [{ variable: 'storage' }, { variable: 'size', show_if: 'storage=local-path' }];
+    expect(shown(questions, { storage: 'local-path' })).toEqual(['storage', 'size']);
+    expect(shown(questions, { storage: 'nfs' })).toEqual(['storage']);
+  });
+
+  it('shows nested subquestions only when show_subquestion_if matches', () => {
+    const questions = [{
+      variable: 'gpu.enabled', type: 'boolean', show_subquestion_if: true,
+      subquestions: [{ variable: 'gpu.count', subquestions: undefined }],
+    }];
+    expect(shown(questions, { gpu: { enabled: true } })).toEqual(['gpu.enabled', 'gpu.count']);
+    expect(shown(questions, { gpu: { enabled: false } })).toEqual(['gpu.enabled']);
+  });
+
+  it('reports min, max, valid_chars, and hostname rule errors', () => {
+    const errors = (question: Record<string, unknown>, value: unknown) => questionValueErrors(
+      { questions: { questions: [{ variable: 'v', ...question }] } }, { v: value }, getters,
+    );
+    expect(errors({ type: 'int', min: 2 }, 1)).toEqual(['validation.number.min']);
+    expect(errors({ type: 'int', max: 2 }, 3)).toEqual(['validation.number.max']);
+    expect(errors({ type: 'string', valid_chars: 'a-z' }, 'ABC')).toEqual(['validation.chars']);
+    expect(errors({ type: 'hostname' }, 'not a host')).not.toEqual([]);
+    expect(errors({ type: 'int', min: 2, max: 5 }, 3)).toEqual([]);
+  });
+
+  it('still ignores max_length in the shell rules, so it is validated separately', () => {
+    // Rancher passes it as maxLenght; if that is fixed upstream this reports the error twice.
+    expect(questionValueErrors({ questions: { questions: [{ variable: 'v', type: 'string', max_length: 3 }] } }, { v: 'long' }, getters))
+      .toEqual(['validation.stringLength.max']);
+  });
+});
+
+describe('Rancher Questions adapter failures', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const source = { questions: { questions: [{ variable: 'v', type: 'string', required: true, default: 'x' }] } };
+  const getters = { 'i18n/t': (key: string) => key };
+
+  it('fails closed when the conditional evaluator throws or changes shape', () => {
+    for (const impl of [() => { throw new Error('changed'); }, () => undefined]) {
+      vi.spyOn(Questions.computed, 'shownQuestions').mockImplementation(impl as () => never);
+      expect(questionValueErrors(source, { v: 'set' }, getters)).toEqual(['suseai.wizard.questions.evaluationFailed']);
+      expect(withQuestionDefaults(source, {})).toEqual({});
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('fails closed when the shell rules throw', () => {
+    vi.spyOn(Question.computed, 'rules').mockImplementation(() => { throw new Error('changed'); });
+    expect(questionValueErrors(source, { v: 'set' }, getters)).toEqual(['suseai.wizard.questions.evaluationFailed']);
   });
 });
