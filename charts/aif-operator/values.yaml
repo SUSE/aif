@@ -156,6 +156,7 @@ rbacHelpers:
   enable: false
 
 metrics:
+  # Placement series and identity labels are documented in docs/workload-placement-metrics.md.
   enable: true
   port: 8443
   # Stable UUID for this AI Factory installation, emitted as the factory_id
