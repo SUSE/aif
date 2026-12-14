@@ -14,6 +14,7 @@ import {
 } from '../../utils/operator-config';
 
 vi.mock('../../utils/operator-api', () => ({
+  getCapabilities:    vi.fn().mockResolvedValue({ advancedCustomization: true }),
   listAIWorkloads:    vi.fn(),
   upgradeAIWorkload:  vi.fn(),
   rollbackAIWorkload: vi.fn(),
@@ -32,7 +33,7 @@ vi.mock('@shell/components/AppModal', () => ({ default: { template: '<div><slot 
 vi.mock('../components/wizard/BlueprintCustomizeStep.vue', () => ({
   default: {
     name: 'BlueprintCustomizeStep',
-    props: ['components', 'modelValue'],
+    props: ['components', 'modelValue', 'status', 'advancedEditable'],
     emits: ['update:valid', 'update:modelValue'],
     template: '<div data-testid="upgrade-configuration" />',
   },
@@ -127,6 +128,8 @@ describe('AI workloads operator banner', () => {
       const configuration = wrapper.getComponent({ name: 'BlueprintCustomizeStep' });
       expect(configuration.props('components').map((component: { chartName: string }) => component.chartName)).toEqual(['ollama', 'added']);
       expect(configuration.props('modelValue')).toEqual([{ componentName: 'ollama', values: { replicas: 3 } }]);
+      expect(configuration.props('status')).toEqual(workload.status);
+      expect(configuration.props('advancedEditable')).toBe(true);
       expect(wrapper.text()).toContain('removed');
       const review = wrapper.findAll('button').find((button) => button.text() === 'Review' || button.text() === 'suseai.wizard.steps.review')!;
       expect(review.attributes('disabled')).toBeDefined();

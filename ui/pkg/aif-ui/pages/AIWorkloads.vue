@@ -4,7 +4,7 @@ import { Banner } from '@components/Banner';
 import LabeledSelect from '@shell/components/form/LabeledSelect';
 import AppModal from '@shell/components/AppModal';
 import { BadgeState } from '@components/BadgeState';
-import { listAIWorkloads, upgradeAIWorkload, rollbackAIWorkload, retryAIWorkload } from '../utils/operator-api';
+import { getCapabilities, listAIWorkloads, upgradeAIWorkload, rollbackAIWorkload, retryAIWorkload } from '../utils/operator-api';
 import { listBlueprints, groupBlueprintsByFamily, findBlueprint } from '../utils/blueprint-api';
 import {
   OPERATOR_UNREACHABLE, checkOperatorConnection, getConnectionError, isOperatorUnreachable, operatorErrorMessage,
@@ -105,6 +105,7 @@ const upgradeModal = reactive({
   workload:      null as AIWorkload | null,
   selectedVersion: '',
   upgrading:     false,
+  advancedEditable: false,
   step: 'configure' as 'configure' | 'review',
   values: [] as ComponentValueOverride[],
   valid: false,
@@ -381,8 +382,14 @@ function openUpgradeModal(w: AIWorkload) {
   upgradeModal.workload         = w;
   upgradeModal.selectedVersion  = w.spec.source.blueprint?.version || '';
   upgradeModal.upgrading        = false;
+  upgradeModal.advancedEditable = false;
   upgradeError.value            = null;
   upgradeModal.show             = true;
+  void getCapabilities().then((caps) => {
+    upgradeModal.advancedEditable = caps?.advancedCustomization === true;
+  }).catch((e) => {
+    console.warn('[SUSE-AI] Advanced customization disabled (capabilities unavailable):', e);
+  });
 }
 
 async function executeUpgrade() {
@@ -774,6 +781,8 @@ async function doRetry(w: AIWorkload) {
           :model-value="upgradeModal.values"
           :target-namespace="upgradeModal.workload?.spec.targetNamespace || ''"
           :running-components="upgradeModal.workload?.status?.componentStatuses?.map((status) => status.componentName) || []"
+          :status="upgradeModal.workload?.status"
+          :advanced-editable="upgradeModal.advancedEditable"
           mode="manage"
           @update:model-value="upgradeModal.values = $event"
           @update:valid="upgradeModal.valid = $event"
