@@ -6,6 +6,8 @@ import AppModal from '@shell/components/AppModal';
 import { BadgeState } from '@components/BadgeState';
 import { getCapabilities, listAIWorkloads, upgradeAIWorkload, rollbackAIWorkload, retryAIWorkload } from '../utils/operator-api';
 import { listBlueprints, groupBlueprintsByFamily, findBlueprint } from '../utils/blueprint-api';
+import { seedComponentValues } from '../utils/blueprint-customize';
+import { sharedQuestionErrors } from '../utils/blueprint-questions';
 import {
   OPERATOR_UNREACHABLE, checkOperatorConnection, getConnectionError, isOperatorUnreachable, operatorErrorMessage,
   recheckOperatorConnection,
@@ -19,6 +21,7 @@ import OperatorErrorBanner from '../components/OperatorErrorBanner.vue';
 import AIWorkloadDetailPanel from '../components/AIWorkloadDetailPanel.vue';
 import type { AIWorkload, ComponentValueOverride } from '../types/aiworkload-types';
 import BlueprintCustomizeStep from './components/wizard/BlueprintCustomizeStep.vue';
+import BlueprintQuestionsStep from './components/wizard/BlueprintQuestionsStep.vue';
 import BlueprintInstallReviewStep from './components/wizard/BlueprintInstallReviewStep.vue';
 import type { Blueprint } from '../types/blueprint-types';
 import { PRODUCT } from '../config/suseai';
@@ -106,9 +109,11 @@ const upgradeModal = reactive({
   selectedVersion: '',
   upgrading:     false,
   advancedEditable: false,
-  step: 'configure' as 'configure' | 'review',
+  step: 'configure' as 'setup' | 'configure' | 'review',
   values: [] as ComponentValueOverride[],
   valid: false,
+  // The open shared form's own state (an unparseable YAML draft).
+  sharedEditorValid: true,
 });
 const upgradeBlueprint = computed(() => upgradeModal.workload
   ? findBlueprint(blueprints.value, upgradeModal.workload.spec.source.blueprint?.name || '', upgradeModal.selectedVersion)
@@ -123,9 +128,22 @@ const removedUpgradeComponents = computed(() => {
   ]);
   return [...previousNames].filter((name) => !targetNames.has(name));
 });
+// The target version's shared setup questions, answered before Configuration.
+const upgradeSharedQuestions = computed(() => upgradeBlueprint.value?.spec.questions?.questions?.length
+  ? upgradeBlueprint.value.spec.questions
+  : undefined);
+// Checked from the values, since Configuration can also change the answers.
+const upgradeSharedValid = computed(() => {
+  const questions = upgradeSharedQuestions.value;
+  if (!questions) return true;
+  const components = upgradeBlueprint.value!.spec.components;
+  return upgradeModal.sharedEditorValid &&
+    !sharedQuestionErrors(questions, components, seedComponentValues(components, upgradeModal.values), vm.$store.getters).length;
+});
 watch(() => [upgradeModal.selectedVersion, upgradeModal.show], () => {
-  upgradeModal.step = 'configure';
+  upgradeModal.step = upgradeSharedQuestions.value ? 'setup' : 'configure';
   upgradeModal.valid = false;
+  upgradeModal.sharedEditorValid = true;
   const names = new Set(upgradeBlueprint.value?.spec.components.map((component) => component.chartName));
   upgradeModal.values = (upgradeModal.workload?.spec.componentValues || []).filter((override) => names.has(override.componentName));
 });
@@ -393,7 +411,7 @@ function openUpgradeModal(w: AIWorkload) {
 }
 
 async function executeUpgrade() {
-  if (!upgradeModal.workload || !upgradeBlueprint.value || !upgradeModal.valid || upgradeTargetBlocked.value || upgradeModal.step !== 'review') return;
+  if (!upgradeModal.workload || !upgradeBlueprint.value || !upgradeModal.valid || !upgradeSharedValid.value || upgradeTargetBlocked.value || upgradeModal.step !== 'review') return;
   upgradeError.value = null;
   const w = upgradeModal.workload;
   upgradeModal.upgrading = true;
@@ -773,9 +791,20 @@ async function doRetry(w: AIWorkload) {
           {{ t('suseai.wizard.questions.removedComponents', 'These components and their overrides are removed in the target version:') }}
           {{ removedUpgradeComponents.join(', ') }}
         </Banner>
+        <BlueprintQuestionsStep
+          v-if="upgradeBlueprint && upgradeSharedQuestions && upgradeModal.step === 'setup'"
+          :key="`setup-${upgradeBlueprint.metadata.name}`"
+          :questions="upgradeSharedQuestions"
+          :components="upgradeBlueprint.spec.components"
+          :existing-values="upgradeModal.workload?.spec.componentValues || []"
+          :model-value="upgradeModal.values"
+          :target-namespace="upgradeModal.workload?.spec.targetNamespace || ''"
+          mode="manage"
+          @update:model-value="upgradeModal.values = $event"
+          @update:valid="upgradeModal.sharedEditorValid = $event"
+        />
         <BlueprintCustomizeStep
-          v-if="upgradeBlueprint"
-          v-show="upgradeModal.step === 'configure'"
+          v-else-if="upgradeBlueprint && upgradeModal.step === 'configure'"
           :key="upgradeBlueprint.metadata.name"
           :components="upgradeBlueprint.spec.components"
           :model-value="upgradeModal.values"
@@ -788,7 +817,7 @@ async function doRetry(w: AIWorkload) {
           @update:valid="upgradeModal.valid = $event"
         />
         <BlueprintInstallReviewStep
-          v-if="upgradeBlueprint && upgradeModal.workload && upgradeModal.step === 'review'"
+          v-else-if="upgradeBlueprint && upgradeModal.workload && upgradeModal.step === 'review'"
           :workload-name="upgradeModal.workload.metadata.name"
           :namespace="upgradeModal.workload.spec.targetNamespace"
           :display-name="upgradeBlueprint.spec.displayName"
@@ -809,17 +838,26 @@ async function doRetry(w: AIWorkload) {
 
         <div class="modal-buttons">
           <button class="btn role-secondary" :disabled="upgradeModal.upgrading" @click="upgradeModal.show = false" type="button">Cancel</button>
-          <button v-if="upgradeModal.step === 'review'" class="btn role-secondary" :disabled="upgradeModal.upgrading" @click="upgradeModal.step = 'configure'" type="button">
+          <button
+            v-if="upgradeModal.step === 'review' || (upgradeModal.step === 'configure' && upgradeSharedQuestions)"
+            class="btn role-secondary"
+            :disabled="upgradeModal.upgrading"
+            @click="upgradeModal.step = upgradeModal.step === 'review' ? 'configure' : 'setup'"
+            type="button"
+          >
             {{ t('suseai.wizard.questions.back', 'Back') }}
           </button>
-          <button v-if="upgradeModal.step === 'configure'" class="btn role-primary" :disabled="!upgradeModal.valid || !upgradeBlueprint || upgradeTargetBlocked" @click="upgradeModal.step = 'review'" type="button">
+          <button v-if="upgradeModal.step === 'setup'" class="btn role-primary" :disabled="!upgradeSharedValid || !upgradeBlueprint || upgradeTargetBlocked" @click="upgradeModal.step = 'configure'" type="button">
+            {{ t('suseai.wizard.steps.configuration', 'Configuration') }}
+          </button>
+          <button v-else-if="upgradeModal.step === 'configure'" class="btn role-primary" :disabled="!upgradeModal.valid || !upgradeSharedValid || !upgradeBlueprint || upgradeTargetBlocked" @click="upgradeModal.step = 'review'" type="button">
             {{ t('suseai.wizard.steps.review', 'Review') }}
           </button>
           <button
             v-else
             class="btn role-primary"
             @click="executeUpgrade"
-            :disabled="upgradeModal.upgrading || upgradeTargetBlocked || !upgradeModal.valid || !upgradeBlueprint || (upgradeModal.selectedVersion === upgradeModal.workload?.spec.source.blueprint?.version && upgradeModal.workload?.status?.phase === 'Running')"
+            :disabled="upgradeModal.upgrading || upgradeTargetBlocked || !upgradeModal.valid || !upgradeSharedValid || !upgradeBlueprint || (upgradeModal.selectedVersion === upgradeModal.workload?.spec.source.blueprint?.version && upgradeModal.workload?.status?.phase === 'Running')"
             type="button"
           >
             <i v-if="upgradeModal.upgrading" class="icon icon-spinner icon-spin" />

@@ -38,6 +38,14 @@ vi.mock('../components/wizard/BlueprintCustomizeStep.vue', () => ({
     template: '<div data-testid="upgrade-configuration" />',
   },
 }));
+vi.mock('../components/wizard/BlueprintQuestionsStep.vue', () => ({
+  default: {
+    name: 'BlueprintQuestionsStep',
+    props: ['questions', 'components', 'modelValue'],
+    emits: ['update:valid', 'update:modelValue'],
+    template: '<div data-testid="upgrade-setup" />',
+  },
+}));
 vi.mock('../../utils/operator-config', async(importOriginal) => ({
   ...(await importOriginal<typeof import('../../utils/operator-config')>()),
   checkOperatorConnection:   vi.fn().mockResolvedValue(undefined),
@@ -143,6 +151,42 @@ describe('AI workloads operator banner', () => {
       expect(upgradeAIWorkload).toHaveBeenCalledWith('default', 'deployed', '2.0.0', [{ componentName: 'ollama', values: { replicas: 5 } }]);
       expect(wrapper.find('[data-testid="upgrade-configuration"]').exists()).toBe(false);
       expect(workload.spec.componentValues![0].values).toEqual({ replicas: 3 });
+    });
+
+    it('asks the target version\'s shared setup questions before Configuration and enforces them', async () => {
+      const withSetup = blueprint('2.0.0', ['ollama']);
+      withSetup.spec.questions = { questions: [{ component: 'ollama', variable: 'replicas', type: 'int', required: true }] };
+      withSetup.spec.components[0].values = {};
+      vi.mocked(listBlueprints).mockResolvedValue({ items: [blueprint('1.0.0', ['ollama', 'removed']), withSetup] });
+      wrapper.unmount();
+      wrapper = await mountWorkloads();
+      await wrapper.findAll('button').find((button) => button.text() === 'Upgrade')!.trigger('click');
+      await flushPromises();
+      wrapper.findComponent({ name: 'LabeledSelect' }).vm.$emit('update:value', '2.0.0');
+      await flushPromises();
+
+      const setupStep = wrapper.getComponent({ name: 'BlueprintQuestionsStep' });
+      expect(wrapper.findComponent({ name: 'BlueprintCustomizeStep' }).exists()).toBe(false);
+      const next = () => wrapper.findAll('button').find((button) => button.text() === 'suseai.wizard.steps.configuration')!;
+      // The workload's existing override (replicas: 3) answers the required question.
+      expect(next().attributes('disabled')).toBeUndefined();
+      setupStep.vm.$emit('update:modelValue', [{ componentName: 'ollama', values: { replicas: 4 } }]);
+      await flushPromises();
+      await next().trigger('click');
+
+      const configuration = wrapper.getComponent({ name: 'BlueprintCustomizeStep' });
+      expect(configuration.props('modelValue')).toEqual([{ componentName: 'ollama', values: { replicas: 4 } }]);
+      configuration.vm.$emit('update:valid', true);
+      configuration.vm.$emit('update:modelValue', []);
+      await flushPromises();
+      const review = () => wrapper.findAll('button').find((button) => button.text() === 'suseai.wizard.steps.review')!;
+      expect(review().attributes('disabled')).toBeDefined();
+      configuration.vm.$emit('update:modelValue', [{ componentName: 'ollama', values: { replicas: 5 } }]);
+      await flushPromises();
+      await review().trigger('click');
+      await wrapper.findAll('button').filter((button) => button.text() === 'Upgrade').at(-1)!.trigger('click');
+      await flushPromises();
+      expect(upgradeAIWorkload).toHaveBeenCalledWith('default', 'deployed', '2.0.0', [{ componentName: 'ollama', values: { replicas: 5 } }]);
     });
 
     it('cancels without saving configuration', async () => {
