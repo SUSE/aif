@@ -20,6 +20,8 @@ describe('Blueprint question metadata and defaults', () => {
     expect(withQuestionDefaults(source, { app: {}, frontend: {} })).toEqual({ app: { enabled: true }, frontend: { replicas: 2 } });
     expect(questions.questions[0].variable).toBe('enabled');
     expect(sharedQuestionsError({ questions: [{ component: 'missing', variable: 'enabled' }] }, components)).toBe('questionsTargets');
+    const dotted = [{ chartRepo: 'repo', chartName: 'my.chart', chartVersion: '1.0.0' }];
+    expect(sharedQuestionsError({ questions: [{ component: 'my.chart', variable: 'enabled' }] }, dotted)).toBe('questionsTargets');
     expect(sharedQuestionsError({ questions: [{ component: 'app', variable: '__proto__.polluted' }] }, components)).toBe('questionsVariables');
   });
   it('clones document metadata and uses Blueprint defaults for conditional resets', () => {

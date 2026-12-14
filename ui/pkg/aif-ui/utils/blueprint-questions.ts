@@ -25,7 +25,9 @@ export function sharedQuestionsError(questions: BlueprintQuestions | undefined, 
   const names = new Set(components.map((component) => component.chartName));
   const check = (entries: BlueprintQuestion[]): boolean => entries.every((question) =>
     typeof question.component === 'string' && names.has(question.component) &&
-    !toPath(question.component).some((part) => ['__proto__', 'prototype', 'constructor'].includes(part)) &&
+    // Qualified variables are lodash paths, so the component must be a single path segment.
+    isEqual(toPath(question.component), [question.component]) &&
+    !['__proto__', 'prototype', 'constructor'].includes(question.component) &&
     (question.subquestions === undefined || check(question.subquestions)));
   return check(questions.questions) ? undefined : 'questionsTargets';
 }
