@@ -499,6 +499,7 @@ suseai:
       blueprintDetails: Blueprint Details
       configureApps: Configure Applications
       configureAppsDesc: Set default Helm values for each application in this blueprint.
+      blueprintQuestionsDesc: Configure the blueprint from one form. You can refine individual components in the next step.
       customize: Customize
       customizeDesc: Override this blueprint's default Helm values for this deployment, or exclude a component entirely. Use the Advanced tab to change the deploy order or add a Kustomize overlay. Leave a component untouched to keep the blueprint's defaults.
       configuration: Configuration
