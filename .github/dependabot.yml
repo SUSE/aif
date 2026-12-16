@@ -44,6 +44,12 @@ updates:
             - "typescript-eslint"
             - "@typescript-eslint/*"
             - "globals"
+        vitest:
+          patterns:
+            - "vitest"
+            - "@vitest/*"
+            - "vite"
+            - "@vitejs/*"
     open-pull-requests-limit: 12
     labels:
       - dependencies
