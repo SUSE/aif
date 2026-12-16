@@ -1,0 +1,111 @@
+{{- if and .Values.metrics.enable .Values.metrics.serviceMonitor.enabled }}
+{{- $fullName := include "aif-operator.fullname" . }}
+{{- $monitorNs := .Values.metrics.serviceMonitor.namespace | default .Release.Namespace }}
+{{- $metricsSvcName := include "aif-operator.serviceName" (dict "context" . "suffix" "metrics") }}
+{{- if and .Values.metrics.serviceMonitor.existingCredentialsSecret.name .Values.metrics.serviceMonitor.legacyTokenAuth.enable }}
+{{- fail "metrics.serviceMonitor accepts only one credential source. Choose existingCredentialsSecret.name or legacyTokenAuth.enable." }}
+{{- end }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+    {{- with .Values.metrics.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  name: {{ $metricsSvcName }}
+  namespace: {{ $monitorNs }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "aif-operator.selectorLabels" . | nindent 6 }}
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  endpoints:
+    - port: https
+      scheme: https
+      interval: {{ .Values.metrics.serviceMonitor.interval }}
+      path: /metrics
+      {{- if .Values.metrics.serviceMonitor.existingCredentialsSecret.name }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ .Values.metrics.serviceMonitor.existingCredentialsSecret.name | quote }}
+          key: {{ .Values.metrics.serviceMonitor.existingCredentialsSecret.key | default "token" | quote }}
+      {{- else if .Values.metrics.serviceMonitor.legacyTokenAuth.enable }}
+      authorization:
+        type: Bearer
+        credentials:
+          key: token
+          name: {{ $fullName }}-metrics-scrape-token
+      {{- else if .Values.metrics.serviceMonitor.scraperServiceAccount.name }}
+      bearerTokenFile: {{ .Values.metrics.serviceMonitor.scraperServiceAccount.bearerTokenFile | default "/var/run/secrets/kubernetes.io/serviceaccount/token" | quote }}
+      {{- end }}
+      {{- if .Values.metrics.serviceMonitor.tlsConfig.caSecret }}
+      tlsConfig:
+        ca:
+          secret:
+            name: {{ .Values.metrics.serviceMonitor.tlsConfig.caSecret | quote }}
+            key: tls.crt
+        {{- with .Values.metrics.serviceMonitor.tlsConfig.serverName }}
+        serverName: {{ . | quote }}
+        {{- end }}
+      {{- else if .Values.metrics.serviceMonitor.tlsConfig.insecureSkipVerify }}
+      tlsConfig:
+        insecureSkipVerify: true
+      {{- end }}
+{{- if .Values.metrics.serviceMonitor.scraperServiceAccount.name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+  name: {{ $fullName }}-metrics-scrape-grant
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "aif-operator.serviceName" (dict "context" . "suffix" "metrics-reader") }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.metrics.serviceMonitor.scraperServiceAccount.name | quote }}
+    namespace: {{ .Values.metrics.serviceMonitor.scraperServiceAccount.namespace | default $monitorNs | quote }}
+{{- end }}
+{{- if .Values.metrics.serviceMonitor.legacyTokenAuth.enable }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+  name: {{ $fullName }}-metrics-scrape
+  namespace: {{ $monitorNs }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+  name: {{ $fullName }}-metrics-scrape
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "aif-operator.serviceName" (dict "context" . "suffix" "metrics-reader") }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fullName }}-metrics-scrape
+    namespace: {{ $monitorNs }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+  name: {{ $fullName }}-metrics-scrape-token
+  namespace: {{ $monitorNs }}
+  annotations:
+    kubernetes.io/service-account.name: {{ $fullName }}-metrics-scrape
+type: kubernetes.io/service-account-token
+{{- end }}
+{{- end }}

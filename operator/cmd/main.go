@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -52,6 +53,7 @@ import (
 	settingsctrl "github.com/SUSE/aif-operator/internal/controller/settings"
 	"github.com/SUSE/aif-operator/internal/infra/helm"
 	"github.com/SUSE/aif-operator/internal/infra/rancher"
+	"github.com/SUSE/aif-operator/internal/metrics"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -226,6 +228,13 @@ func main() {
 	flag.StringVar(&allowedRegistryHosts, "allowed-registry-hosts", "",
 		"Comma-separated allowlist of registry hosts the operator may contact (and send credentials to) for "+
 			"extension chart pulls, e.g. \"harbor.example.com,ghcr.io\". Empty (default) allows all hosts.")
+	var factoryID string
+	flag.StringVar(&factoryID, "factory-id", "",
+		"Stable UUID identifying this AI Factory installation in the placement metric labels. Empty assigns "+
+			"an identity once (seeded from the release namespace's Settings UID) and persists it in the extension "+
+			"namespace. Set it to re-use a previously observed factory_id when restoring a backed-up installation. "+
+			"A value different from the persisted identity is refused: delete that ConfigMap to deliberately "+
+			"re-identify (which rekeys the metric's history).")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -318,6 +327,37 @@ func main() {
 		setupLog.Error(err, "unable to start manager")
 		os.Exit(1)
 	}
+
+	// The placement inventory is served from a read-only view of the manager's
+	// shared AIWorkload informer (every replica serves identical scrapes; no
+	// leader-gated writes, no delete-then-set windows), so it registers here —
+	// before mgr.Start — on the same registry the authenticated :8443 server
+	// serves. Identity resolution reads the API server directly: an informer
+	// store that has not synced must never be mistaken for "nothing persisted".
+	uncachedClient, err := client.New(restConfig, client.Options{Scheme: mgr.GetScheme()})
+	if err != nil {
+		setupLog.Error(err, "unable to construct the placement identity client")
+		os.Exit(1)
+	}
+	resolver := metrics.NewFactoryIDResolver(uncachedClient, metrics.FactoryIDConfig{
+		Namespace:          operatorNamespace,
+		ExtensionNamespace: config.GetExtensionNamespace(),
+		ExplicitID:         factoryID,
+	})
+	placementSourceCtx, cancelPlacementSource := context.WithTimeout(context.Background(), 30*time.Second)
+	placementSource, err := metrics.NewInformerSource(placementSourceCtx, mgr.GetCache())
+	cancelPlacementSource()
+	if err != nil {
+		// A metrics binding failure must not keep the operator from running:
+		// controllers and the operator API proceed, the inventory is registered
+		// by the next process start (and is loudly absent meanwhile — builds
+		// without it show neither rows nor the cold_cache gauge).
+		setupLog.Error(err, "continuing without the placement inventory: "+
+			"binding aif_component_deployment_info to the manager cache failed")
+	} else {
+		ctrlmetrics.Registry.MustRegister(metrics.NewPlacementCollector(placementSource, resolver.FactoryID))
+	}
+	setupLog.Info("placement metric configured", "factory-id", factoryID)
 
 	var allowedHosts []string
 	for _, h := range strings.Split(allowedRegistryHosts, ",") {
