@@ -132,6 +132,45 @@ func validateComponentBuiltinCharts(components []aiplatformv1alpha1.BlueprintCom
 	return nil
 }
 
+// validateBuiltinChartQuestions rejects questions that would set Helm values on
+// a built-in chart component, which takes none: a questions document in its
+// entry, or a shared question that targets it.
+func validateBuiltinChartQuestions(spec aiplatformv1alpha1.BlueprintSpec) error {
+	builtin := map[string]bool{}
+	for _, c := range spec.Components {
+		if !builtinchart.IsRepo(c.ChartRepo) {
+			continue
+		}
+		builtin[c.ChartName] = true
+		if c.Questions != nil {
+			return fmt.Errorf("%w: components[%s]: chart %q renders nothing, so its questions would be ignored", ErrInvalidInput, c.ChartName, c.ChartName)
+		}
+	}
+	if spec.Questions == nil || len(builtin) == 0 {
+		return nil
+	}
+	return sharedQuestionsTargetBuiltin(spec.Questions.Questions, builtin)
+}
+
+func sharedQuestionsTargetBuiltin(questions []map[string]apixv1.JSON, builtin map[string]bool) error {
+	for _, q := range questions {
+		var component string
+		if raw, ok := q["component"]; ok {
+			_ = json.Unmarshal(raw.Raw, &component)
+		}
+		if builtin[component] {
+			return fmt.Errorf("%w: questions: component %q uses a built-in chart that renders nothing, so its questions would be ignored", ErrInvalidInput, component)
+		}
+		var subquestions []map[string]apixv1.JSON
+		if raw, ok := q["subquestions"]; ok && json.Unmarshal(raw.Raw, &subquestions) == nil {
+			if err := sharedQuestionsTargetBuiltin(subquestions, builtin); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func validateBlueprintComponents(components []aiplatformv1alpha1.BlueprintComponent) error {
 	if err := validateComponentPullSecretVendors(components); err != nil {
 		return err
@@ -254,6 +293,10 @@ func (h *BlueprintHandler) createBlueprint(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := validateBlueprintComponents(body.Spec.Components); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	if err := validateBuiltinChartQuestions(body.Spec); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err)
 		return
 	}
@@ -392,6 +435,10 @@ func (h *BlueprintHandler) updateBlueprint(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := validateBlueprintComponents(body.Spec.Components); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	if err := validateBuiltinChartQuestions(body.Spec); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err)
 		return
 	}

@@ -513,6 +513,150 @@ The chart ships a curated set of `Blueprint` CRs as plain YAML data files. A sin
          chartVersion: 1.0.0
    ```
 
+### Blueprint setup questions
+
+An optional `spec.questions` document presents a single **Blueprint Setup**
+form between Target Cluster and per-component Configuration during Install and
+Manage. Each question has a `component` (the component's `chartName`) and a
+`variable` (a Helm values path within that component). For example:
+
+```yaml
+spec:
+  displayName: Example stack
+  version: 1.0.0
+  questions:
+    questions:
+      - component: backend
+        variable: replicaCount
+        label: Backend replicas
+        type: int
+        default: 2
+        required: true
+      - component: frontend
+        variable: service.type
+        label: Frontend service
+        type: enum
+        options: [ClusterIP, LoadBalancer]
+  components:
+    - chartRepo: my-repo
+      chartName: backend
+      chartVersion: 1.0.0
+    - chartRepo: my-repo
+      chartName: frontend
+      chartVersion: 1.0.0
+```
+
+The UI qualifies question variables as `<component>.<variable>` for Rancher's
+form renderer. Conditional `show_if` references in this shared document should
+use that qualified form (for example `backend.replicaCount=2`); each nested
+subquestion must also name its target component. Answers become ordinary
+`AIWorkload.spec.componentValues` overrides, including in Manage mode.
+Configuration remains editable and reflects shared answers when revisited.
+If `spec.questions` is omitted or its array is empty, the wizard has no shared
+step. Invalid or unknown component targets block progression. Define the shared
+document in Blueprint YAML; copy/edit/save-as-new-version preserves it, but the
+Blueprint authoring wizard does not edit question definitions.
+
+As with component questions, put essential defaults in component `values` for
+headless installs; the operator does not evaluate question defaults. Answers
+are stored as regular Helm values, not Secrets.
+
+### Per-component installation questions
+
+Blueprint authors can embed a Rancher `questions.yaml` document under
+`spec.components[].questions`. This provides a focused form without changing or
+repackaging an upstream Helm chart. Define questions in Git/YAML; the Blueprint
+copy/edit/save-as-new-version flows preserve the document, but do not include a
+question-definition editor.
+
+For example, the following component exposes GPU and storage settings:
+
+```yaml
+chartRepo: application-collection
+chartName: ollama
+chartVersion: 1.55.0
+values:
+  ollama:
+    gpu:
+      enabled: false
+      number: 1
+  persistentVolume:
+    enabled: true
+    size: 30Gi
+questions:
+  questions:
+    - variable: ollama.gpu.enabled
+      label: Enable GPU acceleration
+      description: Requires compatible GPUs and drivers in the target cluster.
+      type: boolean
+      group: Inference
+    - variable: ollama.gpu.number
+      label: GPU count
+      type: int
+      min: 1
+      show_if: "ollama.gpu.enabled=true"
+      group: Inference
+    - variable: persistentVolume.size
+      label: Model storage size
+      type: string
+      required: true
+      group: Storage
+```
+
+The outer `questions` field attaches the document to a component; its inner
+`questions` array is the normal Rancher format. Variables refer directly to that
+component's Helm values, not to another component or the Blueprint spec.
+Question attributes, nested subquestions, and document metadata are preserved.
+Rendering and conditional behavior follow the Rancher Questions component.
+
+| Component metadata | Installation editor |
+| --- | --- |
+| `questions` omitted | Chart questions, or YAML if the chart has none |
+| Nonempty embedded document | Blueprint questions replace all chart questions |
+| `questions: {questions: []}` | YAML only, even if the chart has questions |
+
+Embedded forms do not require fetching chart questions. Malformed embedded
+metadata is reported rather than silently replaced with chart questions.
+Unavailable chart metadata produces a warning and leaves YAML editing available.
+
+Installation and Manage use the same component values in Form and YAML views.
+Values outside the focused form are preserved, and only differences from
+Blueprint defaults are saved in `AIWorkload.spec.componentValues`. Existing
+answers take precedence over defaults. A question's `default` fills a missing
+value only; explicit `false`, `0`, empty strings, and nulls are not replaced.
+Clearing an optional numeric answer saves an explicit `null`, rather than
+retaining the previous number or reapplying a default.
+Put deployment-essential defaults in component `values`: the operator does not
+interpret questions, and headless installations must not depend on opening a UI.
+Question defaults applied by the UI are included in submitted overrides.
+
+Enabled components are validated before Review and submission, including
+collapsed panels. Invalid YAML must be fixed before continuing. Required answers
+are enforced for deployment, not while authoring reusable Blueprint defaults.
+Rancher's conditional questions may reset a hidden question's value to its
+Blueprint default or remove a dynamically introduced value; unrelated values
+are unaffected. Namespace-aware inputs receive the component namespace override,
+or the deployment namespace. Resource choices still use the current Rancher
+store context, not a simultaneous lookup in every selected target cluster.
+
+Upgrading a Blueprint presents the target version's component configuration
+before Review. Target defaults are combined with existing user overrides;
+overrides for removed components are dropped with a visible warning. Configuration
+and the upgrade trigger are submitted together, so the controller handles the
+version transition before rendering the new values. Cancelling writes nothing.
+The upgrade API also continues to accept version-only requests. When supplied,
+`componentValues: []` clears overrides; omitting it preserves existing overrides.
+This does not add value migrations or rollback snapshots.
+
+A `password` question masks its form input only. It does **not** encrypt answers
+or introduce Kubernetes Secret storage. Existing AIWorkload, Helm, Fleet, and
+GitOps visibility/storage rules still apply. Avoid secret defaults in Blueprint
+YAML; use chart-supported Secret references where appropriate.
+
+Install the updated CRDs and operator before publishing questions-bearing
+Blueprints and enabling the updated extension. Changing only question metadata
+does not change the rendered Helm/Fleet configuration or its rollout digest.
+
 ### Components that only carry resources
 
 A component is a Helm chart, but some Blueprints need resources to exist before their charts install (a CA, a Namespace, a CRD, a preflight check) and no chart provides them. For those, use the operator's built-in chart: `chartRepo: aif-builtin`, `chartName: aif-overlay`, `chartVersion: 1.0.0`. It renders nothing, is generated inside the operator (nothing to publish, pull or mirror, no credentials needed), and the component is its Kustomize overlay:
@@ -534,7 +678,7 @@ components:
 ```
 
 - `aif-builtin` is reserved (a custom repository can't use the name) and is not a ClusterRepo. The chart's content is fixed per version, so a Blueprint pins what it renders. The operator API rejects a chart or version it doesn't have when a Blueprint is saved; a Blueprint applied another way (Helm, git) is checked when the component renders.
-- The chart has no templates, so it takes no Helm values: the API rejects `values` and `valuesFrom` on the component, and install-time values for it, and the component fails to render if they are present anyway.
+- The chart has no templates, so it takes no Helm values: the API rejects `values`, `valuesFrom` and `questions` on the component, shared questions that target it, and install-time values for it, and the component fails to render if they are present anyway.
 - `chartName` is the component's key in `dependsOn`, so a Blueprint can have **one** `aif-overlay` component.
 - Resources are in the component's Helm release. Annotate a Namespace or CRD that must outlive it with `helm.sh/resource-policy: keep`.
 - Every embedded overlay counts against the same 1 MiB stored-size limit as any other overlay.

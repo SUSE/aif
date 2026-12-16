@@ -244,7 +244,8 @@ func TestEnsureBlueprintHelmOp_NoOverrideRegression(t *testing.T) {
 		ChartRepo: "suse-ai", ChartName: "milvus", ChartVersion: "1.0.0",
 		Values: rawJSON(t, map[string]any{"replicas": float64(3)}),
 	}
-	if _, err := r.ensureBlueprintHelmOp(context.Background(), w, c, "wl-plain"); err != nil {
+	digest, err := r.ensureBlueprintHelmOp(context.Background(), w, c, "wl-plain")
+	if err != nil {
 		t.Fatalf("ensureBlueprintHelmOp: %v", err)
 	}
 	ho := &unstructured.Unstructured{}
@@ -255,6 +256,27 @@ func TestEnsureBlueprintHelmOp_NoOverrideRegression(t *testing.T) {
 	replicas, found, err := unstructured.NestedInt64(ho.Object, "spec", "helm", "values", "replicas")
 	if err != nil || !found || replicas != 3 {
 		t.Errorf("replicas: found=%v err=%v value=%v (want 3, unchanged from blueprint default)", found, err, replicas)
+	}
+	before, _, err := unstructured.NestedMap(ho.Object, "spec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Questions = &aiplatformv1alpha1.BlueprintQuestions{Questions: []map[string]apixv1.JSON{{
+		"variable": {Raw: []byte(`"replicas"`)}, "label": {Raw: []byte(`"New label"`)},
+	}}}
+	afterDigest, err := r.ensureBlueprintHelmOp(context.Background(), w, c, "wl-plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Get(context.Background(), types.NamespacedName{Namespace: "fleet-local", Name: "wl-plain"}, ho); err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := unstructured.NestedMap(ho.Object, "spec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest != afterDigest || !reflect.DeepEqual(before, after) {
+		t.Fatal("questions-only change altered the render digest or HelmOp spec")
 	}
 }
 

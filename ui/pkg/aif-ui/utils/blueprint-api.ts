@@ -36,6 +36,7 @@ export function buildBlueprintSpec(
     icon:        prefill?.icon,
     source:      prefill?.source ?? 'Custom',
     rollback:    basicInfo.allowRollback ? undefined : 'Disabled',
+    questions:   prefill?.questions,
     components,
   };
 }
