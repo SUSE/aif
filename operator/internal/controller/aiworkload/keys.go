@@ -22,6 +22,16 @@ func blueprintBundleName(workloadName, chartName string) string {
 	return naming.TruncateDNS1123Label(workloadName+"-"+naming.Slugify(chartName), 63)
 }
 
+// blueprintBundleNames is spec.fleetBundleNames for a blueprint workload: one
+// bundle name per component, in the Blueprint's component order.
+func blueprintBundleNames(workloadName string, components []aiplatformv1alpha1.BlueprintComponent) []string {
+	names := make([]string, 0, len(components))
+	for _, c := range components {
+		names = append(names, blueprintBundleName(workloadName, c.ChartName))
+	}
+	return names
+}
+
 // desiredHelmOpKeys returns the sorted set of HelmOps a blueprint workload should have.
 // FleetBundle and GitOps use up to two objects per component: fleet-local for
 // the local target and fleet-default for downstream targets. Non-blueprint

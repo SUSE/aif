@@ -328,6 +328,63 @@ var _ = Describe("AIWorkload Controller", func() {
 				Expect(errors.IsNotFound(err)).To(BeTrue(), "Bundle should be deleted from %s", ns)
 			}
 		})
+
+		It("deletes unlisted companion Bundles discovered by workload UID label (upgraded component scenario)", func() {
+			bundleGVK := schema.GroupVersionKind{Group: "fleet.cattle.io", Version: "v1alpha1", Kind: "Bundle"}
+			const workloadUIDLabel = "ai-factory.suse.com/workload-uid"
+
+			for _, ns := range []string{"fleet-local", "fleet-default"} {
+				_ = k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
+			}
+
+			wl := &aiplatformv1alpha1.AIWorkload{
+				ObjectMeta: metav1.ObjectMeta{Name: "fleet-del-upgraded", Namespace: "default"},
+				Spec: aiplatformv1alpha1.AIWorkloadSpec{
+					DisplayName:      "Test",
+					DeployStrategy:   aiplatformv1alpha1.AIWorkloadDeployFleetBundle,
+					TargetNamespace:  "ns",
+					FleetBundleNames: []string{"old-bundle-name"},
+					Source: aiplatformv1alpha1.AIWorkloadSource{
+						SourceType: aiplatformv1alpha1.AIWorkloadSourceApp,
+						App: &aiplatformv1alpha1.AppSource{
+							ChartRepo: "suse-ai", ChartName: "qdrant",
+							ChartVersion: "1.0.0", Release: "fleet-del-upgraded",
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, wl)).To(Succeed())
+
+			// Simulate a bundle created by an upgraded component that is stamped with the workload's UID
+			// but was not in FleetBundleNames.
+			upgradedBundle := &unstructured.Unstructured{
+				Object: map[string]any{
+					"apiVersion": "fleet.cattle.io/v1alpha1",
+					"kind":       "Bundle",
+					"metadata": map[string]any{
+						"name":      "new-upgraded-bundle",
+						"namespace": "fleet-local",
+						"labels": map[string]any{
+							workloadUIDLabel: string(wl.UID),
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, upgradedBundle)).To(Succeed())
+
+			r := reconciler()
+			_, err := r.Reconcile(ctx, req("fleet-del-upgraded", "default"))
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(k8sClient.Delete(ctx, wl)).To(Succeed())
+			_, err = r.Reconcile(ctx, req("fleet-del-upgraded", "default"))
+			Expect(err).NotTo(HaveOccurred())
+
+			got := &unstructured.Unstructured{}
+			got.SetGroupVersionKind(bundleGVK)
+			err = k8sClient.Get(ctx, types.NamespacedName{Name: "new-upgraded-bundle", Namespace: "fleet-local"}, got)
+			Expect(errors.IsNotFound(err)).To(BeTrue(), "Upgraded Bundle should be deleted via UID label discovery")
+		})
 	})
 
 	Context("Helm deploy strategy deletion", func() {

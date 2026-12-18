@@ -1,0 +1,217 @@
+apiVersion: ai-factory.suse.com/v1alpha1
+kind: Blueprint
+metadata:
+  labels:
+    ai-factory.suse.com/blueprint-name: simple-chatbot-with-rag-vllm
+    ai-factory.suse.com/blueprint-version: 1.0.2
+  name: simple-chatbot-with-rag-vllm-1-0-2
+spec:
+  source: SUSE
+  rollback: Disabled
+  components:
+  - chartName: vllm-stack
+    chartRepo: application-collection
+    chartVersion: 0.1.13
+    values:
+      routerSpec:
+        startupProbe:
+          failureThreshold: 30
+      servingEngineSpec:
+        modelSpec:
+        - imagePullPolicy: IfNotPresent
+          modelURL: microsoft/Phi-3-mini-4k-instruct
+          name: phi3-mini-4k
+          registry: dp.apps.rancher.io
+          repository: containers/vllm-openai
+          replicaCount: 1
+          requestCPU: 2
+          requestGPU: 1
+          requestMemory: 12Gi
+          tag: 0.34.0-nvidia-2.4
+  - chartName: open-webui
+    chartRepo: application-collection
+    chartVersion: 19.0.0
+    values:
+      extraEnvVars:
+      - name: DEFAULT_USER_ROLE
+        value: user
+      - name: DEFAULT_MODEL_METADATA
+        value: '{"capabilities":{"file_context":true,"builtin_tools":false}}'
+      - name: RETRIEVAL_SYSTEM_CONTEXT
+        value: "true"
+      - name: ENABLE_SIGNUP
+        value: "true"
+      - name: GLOBAL_LOG_LEVEL
+        value: INFO
+      - name: RAG_EMBEDDING_MODEL
+        value: sentence-transformers/all-MiniLM-L6-v2
+      - name: VECTOR_DB
+        value: milvus
+      - name: MILVUS_URI
+        value: http://milvus:19530
+      ingress:
+        annotations:
+          cert-manager.io/issuer: suse-private-ai
+          cert-manager.io/issuer-kind: Issuer
+          nginx.ingress.kubernetes.io/ssl-redirect: "true"
+        enabled: true
+        existingSecret: open-webui-tls
+        host: suse-open-webui
+        tls: true
+      ollama:
+        enabled: false
+      openaiApiKeys:
+      - dummy
+      openaiBaseApiUrls:
+      - http://vllm-stack-router-service/v1
+      persistence:
+        size: 20Gi
+      pipelines:
+        enabled: false
+      websocket:
+        redis:
+          name: open-webui-redis
+        url: redis://open-webui-redis:6379/0
+    kustomize:
+      dir: overlay
+      files:
+        overlay/kustomization.yaml: |
+          apiVersion: kustomize.config.k8s.io/v1beta1
+          kind: Kustomization
+          resources:
+            - certificates.yaml
+        overlay/certificates.yaml: |
+          apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: suse-private-ai-selfsigned-ca
+          spec:
+            isCA: true
+            commonName: suse-private-ai-selfsigned-ca
+            secretName: suse-private-ai-root-secret
+            duration: 2160h
+            renewBefore: 360h
+            subject:
+              organizations:
+              - Suse
+              countries:
+              - US
+              organizationalUnits:
+              - DEV
+            privateKey:
+              algorithm: ECDSA
+              size: 256
+            issuerRef:
+              name: suse-private-ai-selfsigned
+              kind: Issuer
+              group: cert-manager.io
+          ---
+          apiVersion: cert-manager.io/v1
+          kind: Issuer
+          metadata:
+            name: suse-private-ai-selfsigned
+          spec:
+            selfSigned: {}
+          ---
+          apiVersion: cert-manager.io/v1
+          kind: Issuer
+          metadata:
+            name: suse-private-ai
+          spec:
+            ca:
+              secretName: suse-private-ai-root-secret
+  - chartName: milvus
+    chartRepo: application-collection
+    chartVersion: 5.0.25
+    values:
+      cluster:
+        enabled: false
+      etcd:
+        replicaCount: 1
+      fullnameOverride: milvus
+      kafka:
+        enabled: false
+      minio:
+        mode: standalone
+        persistence:
+          size: 50Gi
+  - chartName: open-webui-mcpo
+    chartRepo: application-collection
+    chartVersion: 1.0.2
+    values:
+      config:
+        mcpServers:
+          memory:
+            args:
+            - -y
+            - '@modelcontextprotocol/server-memory'
+            command: npx
+  description: |
+    Simple Chatbot with RAG using vLLM, open-webui, Milvus and open-webui-mcpo.
+    Suitable for PoCs and beyond.
+    vllm-stack serves the LLM over an OpenAI-compatible API and requires NVIDIA GPU
+    nodes (the serving engine requests 1 GPU and uses the nvidia runtime class).
+    Requires a default StorageClass defined in the cluster for persistent volumes.
+    Requires a cert-manager instance running in the cluster.
+    The open-webui chat UI is exposed via Ingress at https://suse-open-webui;
+    point a DNS record (or /etc/hosts entry) for the host "suse-open-webui"
+    at the cluster's ingress controller to reach it. The hostname can also be patched after deployment.
+
+    Certificates: By default, TLS is configured via a self-signed cert-manager CA
+    and Issuer generated through a Kustomize overlay in this blueprint. Browsers will
+    show a certificate warning until that CA is trusted.
+    To use an enterprise or Let's Encrypt cert-manager ClusterIssuer instead,
+    change the values of the two cert-manager annotations the open-webui
+    component already sets, in the Values tab:
+      ingress:
+        annotations:
+          cert-manager.io/issuer: <your ClusterIssuer>
+          cert-manager.io/issuer-kind: ClusterIssuer
+    For a namespaced Issuer of your own, set cert-manager.io/issuer to its name
+    and keep cert-manager.io/issuer-kind: Issuer.
+    Do not use the cert-manager.io/cluster-issuer annotation: the two defaults
+    above stay on the Ingress (setting them to null does not remove them), and
+    cert-manager refuses an Ingress that carries cert-manager.io/cluster-issuer
+    together with cert-manager.io/issuer or cert-manager.io/issuer-kind, so no
+    certificate is issued.
+    With an override the blueprint still creates its self-signed CA and
+    Issuers; they are unused.
+
+    UPGRADE NOTE (1.0.1 -> 1.0.2):
+    Back up before upgrading: this version has rollback disabled, because
+    open-webui 0.14 migrates its database to a schema older versions cannot
+    read. Take a VolumeSnapshot (or your usual backup) of the open-webui data
+    PVC (open-webui) and the Milvus PVCs (milvus, milvus-minio,
+    data-milvus-etcd-0).
+
+    Application Collection open-webui 19.0.0 no longer bundles templates for Let's Encrypt or
+    self-signed certs. Previous chart values under global.tls (such as
+    global.tls.source: letsEncrypt and global.tls.letsEncrypt) are no longer recognized.
+    Upgrading an existing workload deployed with Let's Encrypt will overwrite the TLS
+    secret with the blueprint's self-signed certificate unless the ingress annotations
+    point to your own ClusterIssuer or Issuer as described above.
+
+    The blueprint's self-signed CA Certificate (suse-private-ai-selfsigned-ca)
+    no longer carries the empty dnsNames entry the old chart set, so
+    cert-manager may issue the CA again after the upgrade, possibly with a new
+    key. If you imported the old CA into browsers or trust stores, import the
+    new one once the upgrade has finished:
+      kubectl get secret suse-private-ai-root-secret -n <your-namespace> \
+        -o jsonpath='{.data.ca\.crt}' | base64 -d > suse-private-ai-ca.crt
+
+    REQUIRED STEP AFTER UPGRADING (1.0.1 -> 1.0.2): reconnect open-webui to vLLM.
+    Blueprint 1.0.2 replaces the vllm chart with vllm-stack, so the vLLM router
+    Service is renamed from vllm-router-service to vllm-stack-router-service.
+    open-webui stores its OpenAI connection URL in its database on first start
+    and ignores the new URL from the chart values afterwards, so an upgraded
+    workload keeps calling http://vllm-router-service/v1 and chat stops
+    working. Once the upgrade has finished, as an open-webui admin:
+      1. Open Admin Panel > Settings > Connections.
+      2. Under OpenAI API, edit the connection http://vllm-router-service/v1.
+      3. Change the URL to http://vllm-stack-router-service/v1, keep the key
+         ("dummy"), and save.
+    Model names do not change, so existing chats and model presets keep working.
+    Do not change the URL before upgrading: vllm-stack-router-service does not
+    exist until 1.0.2 is deployed.
+  displayName: Simple Chatbot with RAG (vLLM and Milvus)
+  version: 1.0.2

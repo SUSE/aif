@@ -1,0 +1,210 @@
+apiVersion: ai-factory.suse.com/v1alpha1
+kind: Blueprint
+metadata:
+  labels:
+    ai-factory.suse.com/blueprint-name: simple-chatbot-with-rag
+    ai-factory.suse.com/blueprint-version: 1.0.3
+  name: simple-chatbot-with-rag-1-0-3
+spec:
+  source: SUSE
+  rollback: Disabled
+  components:
+  - chartName: ollama
+    chartRepo: application-collection
+    chartVersion: 1.96.0
+    values:
+      fullnameOverride: ollama
+      ollama:
+        models:
+          pull:
+          - qwen2.5:3b
+          run:
+          - qwen2.5:3b
+  - chartName: open-webui
+    chartRepo: application-collection
+    chartVersion: 19.0.0
+    values:
+      extraEnvVars:
+      - name: DEFAULT_MODELS
+        value: qwen2.5:3b
+      - name: DEFAULT_USER_ROLE
+        value: user
+      - name: DEFAULT_MODEL_METADATA
+        value: '{"capabilities":{"file_context":true,"builtin_tools":false}}'
+      - name: RETRIEVAL_SYSTEM_CONTEXT
+        value: "true"
+      - name: ENABLE_SIGNUP
+        value: "true"
+      - name: GLOBAL_LOG_LEVEL
+        value: INFO
+      - name: RAG_EMBEDDING_MODEL
+        value: sentence-transformers/all-MiniLM-L6-v2
+      - name: VECTOR_DB
+        value: chroma
+      - name: TOOL_SERVER_CONNECTIONS
+        value: '[{"url":"http://open-webui-mcpo:8000/memory","path":"openapi.json","type":"openapi","auth_type":"bearer","headers":null,"key":"","config":{"enable":true,"function_name_filter_list":"","access_control":null},"spec_type":"url","spec":"","info":{"id":"","name":"memory","description":"MCP knowledge-graph memory server exposed via mcpo"}}]'
+      ingress:
+        annotations:
+          cert-manager.io/issuer: suse-private-ai
+          cert-manager.io/issuer-kind: Issuer
+          nginx.ingress.kubernetes.io/proxy-body-size: 50m
+          nginx.ingress.kubernetes.io/ssl-redirect: "true"
+        enabled: true
+        existingSecret: open-webui-tls
+        host: suse-ollama-webui
+        tls: true
+      # Chat models come from the ollama component only; without this the chart
+      # adds an OpenAI connection (https://api.openai.com/v1, placeholder key).
+      enableOpenaiApi: false
+      ollama:
+        enabled: false
+      ollamaUrls:
+      - http://ollama:11434
+      persistence:
+        size: 20Gi
+      websocket:
+        redis:
+          name: open-webui-redis
+        url: redis://open-webui-redis:6379/0
+    kustomize:
+      dir: overlay
+      files:
+        overlay/kustomization.yaml: |
+          apiVersion: kustomize.config.k8s.io/v1beta1
+          kind: Kustomization
+          resources:
+            - certificates.yaml
+        overlay/certificates.yaml: |
+          apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: suse-private-ai-selfsigned-ca
+          spec:
+            isCA: true
+            commonName: suse-private-ai-selfsigned-ca
+            secretName: suse-private-ai-root-secret
+            duration: 2160h
+            renewBefore: 360h
+            subject:
+              organizations:
+              - Suse
+              countries:
+              - US
+              organizationalUnits:
+              - DEV
+            privateKey:
+              algorithm: ECDSA
+              size: 256
+            issuerRef:
+              name: suse-private-ai-selfsigned
+              kind: Issuer
+              group: cert-manager.io
+          ---
+          apiVersion: cert-manager.io/v1
+          kind: Issuer
+          metadata:
+            name: suse-private-ai-selfsigned
+          spec:
+            selfSigned: {}
+          ---
+          apiVersion: cert-manager.io/v1
+          kind: Issuer
+          metadata:
+            name: suse-private-ai
+          spec:
+            ca:
+              secretName: suse-private-ai-root-secret
+  - chartName: open-webui-mcpo
+    chartRepo: application-collection
+    chartVersion: 1.0.2
+    values:
+      fullnameOverride: open-webui-mcpo
+      config:
+        mcpServers:
+          memory:
+            args:
+            - -y
+            - '@modelcontextprotocol/server-memory'
+            command: npx
+  description: |
+    Simple Chatbot with RAG using ollama, open-webui and open-webui-mcpo.
+    This blueprint uses CPU Inference. Suitable for PoCs, quick explorations.
+    Retrieval-augmented generation uses the ChromaDB vector store embedded in
+    open-webui. open-webui is wired to the bundled mcpo proxy, exposing the MCP
+    "memory" server as a tool in chat.
+    open-webui automatically loads Redis (for websocket session management); no
+    separate Redis component needs to be deployed.
+    NOTE: The default chat model qwen2.5:3b is licensed under the Qwen Research
+    License, which permits research use only.
+    See https://huggingface.co/Qwen/Qwen2.5-3B/blob/main/LICENSE.
+    For commercial/production deployments, switch to a different model.
+    Requires a default StorageClass defined in the cluster for persistent volumes.
+    Requires a cert-manager instance running in the cluster.
+    The open-webui chat UI is exposed via Ingress at https://suse-ollama-webui;
+    point a DNS record (or /etc/hosts entry) for the host "suse-ollama-webui"
+    at the cluster's ingress controller to reach it. The hostname can also be patched after deployment.
+
+    Performance & GPU Acceleration:
+    By default, this blueprint runs inference on CPU (ollama.gpu.enabled: false).
+    While standard chat queries return in ~1-2 seconds, RAG queries with attached
+    documents may experience slower response times (~60 seconds) due to prompt prefill of
+    retrieved document chunks on CPU.
+    To accelerate RAG performance, deploy on a cluster node with NVIDIA GPUs and enable
+    GPU acceleration for the Ollama component in the Values tab:
+      ollama:
+        gpu:
+          enabled: true
+          number: 1
+          type: nvidia
+    Alternatively, for a GPU-optimized stack out of the box, use the
+    "simple-chatbot-with-rag-vllm" blueprint.
+
+    Certificates: By default, TLS is configured via a self-signed cert-manager CA
+    and Issuer generated through a Kustomize overlay in this blueprint. Browsers will
+    show a certificate warning until that CA is trusted.
+    To use an enterprise or Let's Encrypt cert-manager ClusterIssuer instead,
+    change the values of the two cert-manager annotations the open-webui
+    component already sets, in the Values tab:
+      ingress:
+        annotations:
+          cert-manager.io/issuer: <your ClusterIssuer>
+          cert-manager.io/issuer-kind: ClusterIssuer
+    For a namespaced Issuer of your own, set cert-manager.io/issuer to its name
+    and keep cert-manager.io/issuer-kind: Issuer.
+    Do not use the cert-manager.io/cluster-issuer annotation: the two defaults
+    above stay on the Ingress (setting them to null does not remove them), and
+    cert-manager refuses an Ingress that carries cert-manager.io/cluster-issuer
+    together with cert-manager.io/issuer or cert-manager.io/issuer-kind, so no
+    certificate is issued.
+    With an override the blueprint still creates its self-signed CA and
+    Issuers; they are unused.
+
+    UPGRADE NOTE (1.0.2 -> 1.0.3):
+    Back up before upgrading: this version has rollback disabled, because
+    open-webui 0.14 migrates its database to a schema older versions cannot
+    read. Take a VolumeSnapshot (or your usual backup) of the open-webui data
+    PVC (open-webui).
+
+    Application Collection open-webui 19.0.0 no longer bundles templates for Let's Encrypt or
+    self-signed certs. Previous chart values under global.tls (such as
+    global.tls.source: letsEncrypt and global.tls.letsEncrypt) are no longer recognized.
+    Upgrading an existing workload deployed with Let's Encrypt will overwrite the TLS
+    secret with the blueprint's self-signed certificate unless the ingress annotations
+    point to your own ClusterIssuer or Issuer as described above.
+
+    The blueprint's self-signed CA Certificate (suse-private-ai-selfsigned-ca)
+    no longer carries the empty dnsNames entry the old chart set, so
+    cert-manager may issue the CA again after the upgrade, possibly with a new
+    key. If you imported the old CA into browsers or trust stores, import the
+    new one once the upgrade has finished:
+      kubectl get secret suse-private-ai-root-secret -n <your-namespace> \
+        -o jsonpath='{.data.ca\.crt}' | base64 -d > suse-private-ai-ca.crt
+
+    Blueprint 1.0.3 disables open-webui's OpenAI API connection
+    (enableOpenaiApi: false), which earlier versions left pointing at
+    https://api.openai.com/v1 with a placeholder key. open-webui stores this
+    setting in its database on first start, so an upgraded workload keeps the
+    connection. To remove it, as an open-webui admin open
+    Admin Panel > Settings > Connections and turn off OpenAI API.
+  displayName: Simple Chatbot with RAG
+  version: 1.0.3

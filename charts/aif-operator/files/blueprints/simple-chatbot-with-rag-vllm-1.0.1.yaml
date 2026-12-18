@@ -7,6 +7,7 @@ metadata:
   name: simple-chatbot-with-rag-vllm-1-0-1
 spec:
   source: SUSE
+  deprecated: true
   components:
   - chartName: vllm
     chartRepo: application-collection
