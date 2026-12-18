@@ -1,17 +1,17 @@
 metadata:
   name: suse-ai-factory
   # TODO: we need to update this version as part of the release process
-  version: 2.5.0-dev.2
+  version: 2.5.0
   creationDate: "2026-07-15"
 corePlatform:
-  image: registry.suse.com/elemental/rke2/rke2-manifest:1.36.4-13.1
+  image: registry.suse.com/elemental/rke2/rke2-manifest:1.37.2-8.1
 components:
   systemd:
     extensions:
       # NOTE (fdegir): Longhorn/SUSE Storage can't be installed without open-iscsi
       # package so we have to use the only version that has sysext image
       - name: "suse-storage"
-        image: "registry.suse.com/elemental/longhorn:4.111-4.79"
+        image: "registry.suse.com/elemental/longhorn:1.46-4.68"
   helm:
     charts:
       - chart: "gpu-operator"
@@ -22,11 +22,11 @@ components:
           driver:
             repository: "registry.suse.com/third-party/nvidia"
             usePrecompiled: true
-            version: "595"
+            version: "615"
           cdi:
             nriPluginEnabled: true
       # Rancher prime docs recommend cert-manager
-      # https://documentation.suse.com/cloudnative/rancher-manager/v2.15/en/installation-and-upgrade/quick-start/deploy-rancher/helm-cli.html#_install_rancher_with_helm
+      # https://documentation.suse.com/cloudnative/rancher-manager/v2.16/en/installation-and-upgrade/quick-start/deploy-rancher/helm-cli.html#_install_rancher_with_helm
       - chart: "cert-manager"
         version: "v1.21.0"
         namespace: "cert-manager"
@@ -36,7 +36,7 @@ components:
             enabled: true
       # Latest Rancher version as of today
       - chart: "rancher"
-        version: "2.15.3"
+        version: "2.16.1"
         namespace: "cattle-system"
         repository: "rancher-prime"
         dependsOn:
@@ -83,7 +83,7 @@ components:
             type: "sysext"
       # SUSE AI Factory
       - chart: "aif-operator"
-        version: "2.5.0-dev.2"
+        version: "2.5.0"
         namespace: "aif-operator"
         # will be application-collection when we finalize things
         repository: "ghcr"
