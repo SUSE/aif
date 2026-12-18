@@ -21,6 +21,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -633,6 +634,45 @@ func (r *AIWorkloadReconciler) mirrorFleetStatus(ctx context.Context, w *aiplatf
 	return nil
 }
 
+// allWorkloadBundleNames returns all Fleet bundle names associated with this workload:
+// the statically recorded names in w.Spec.FleetBundleNames, combined with any
+// HelmOp or Bundle objects currently stamped with the workload's UID label.
+// This ensures that when a blueprint version changes component chart names,
+// deleting the workload still cleans up bundles from both old and new versions.
+func (r *AIWorkloadReconciler) allWorkloadBundleNames(ctx context.Context, w *aiplatformv1alpha1.AIWorkload) ([]string, error) {
+	names := make(map[string]struct{})
+	for _, name := range w.Spec.FleetBundleNames {
+		if name != "" {
+			names[name] = struct{}{}
+		}
+	}
+	if string(w.UID) != "" {
+		for _, ns := range fleetNamespaces {
+			for _, kind := range []string{"HelmOpList", "BundleList"} {
+				list := &unstructured.UnstructuredList{}
+				list.SetGroupVersionKind(schema.GroupVersionKind{Group: "fleet.cattle.io", Version: "v1alpha1", Kind: kind})
+				if err := r.List(ctx, list, client.InNamespace(ns), client.MatchingLabels{workloadUIDLabel: string(w.UID)}); err != nil {
+					if meta.IsNoMatchError(err) {
+						continue
+					}
+					return nil, err
+				}
+				for _, item := range list.Items {
+					if n := item.GetName(); n != "" {
+						names[n] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	out := make([]string, 0, len(names))
+	for name := range names {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 // ── Finalizer / deletion ──────────────────────────────────────────────────────
 
 func (r *AIWorkloadReconciler) handleDeletion(ctx context.Context, w *aiplatformv1alpha1.AIWorkload) (ctrl.Result, error) {
@@ -652,7 +692,12 @@ func (r *AIWorkloadReconciler) handleDeletion(ctx context.Context, w *aiplatform
 		if res, stop, err := r.releaseBeforeDelete(ctx, w); stop {
 			return res, err
 		}
-		for _, name := range w.Spec.FleetBundleNames {
+		names, err := r.allWorkloadBundleNames(ctx, w)
+		if err != nil {
+			l.Error(err, "failed to discover Fleet bundles for deletion — keeping finalizer, will retry")
+			return ctrl.Result{}, err
+		}
+		for _, name := range names {
 			// Delete the HelmOp first so Fleet does not re-create the Bundle,
 			// then delete the Bundle directly (Fleet links them by label only —
 			// no ownerReference — so Fleet's own cleanup is unreliable).
@@ -680,7 +725,15 @@ func (r *AIWorkloadReconciler) handleDeletion(ctx context.Context, w *aiplatform
 		if res, stop, err := r.releaseBeforeDelete(ctx, w); stop {
 			return res, err
 		}
-		for _, name := range w.Spec.FleetBundleNames {
+		// Discovery also finds bundles of components a version change added
+		// or renamed, in case the workload is deleted before
+		// syncFleetBundleNames recorded them.
+		names, err := r.allWorkloadBundleNames(ctx, w)
+		if err != nil {
+			l.Error(err, "failed to discover Fleet bundles for deletion — keeping finalizer, will retry")
+			return ctrl.Result{}, err
+		}
+		for _, name := range names {
 			if err := r.deleteGitFileByName(ctx, w, name); err != nil {
 				l.Error(err, "git file deletion failed — proceeding with finalizer removal", "name", name)
 			}
