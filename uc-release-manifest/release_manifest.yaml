@@ -4,7 +4,7 @@ metadata:
   version: 2.5.0
   creationDate: "2026-07-15"
 corePlatform:
-  image: registry.suse.com/elemental/rke2/rke2-manifest:1.37.2-8.1
+  image: registry.suse.com/elemental/rke2/rke2-manifest:1.37.2-6.1
 components:
   systemd:
     extensions:
