@@ -346,8 +346,22 @@ func validateDependsOn(bp *aiplatformv1alpha1.Blueprint) error {
 	return blueprintdeps.ValidateComponents(bp.Spec.Components)
 }
 
+// renderForceSyncGeneration reports whether a rendered HelmOp (or embedded-chart
+// Bundle) should carry spec.forceSyncGeneration for the given retry epoch. Fleet
+// declares the field with omitempty and writes the whole HelmOp back when it adds
+// its finalizer, so an explicit 0 is dropped there; re-applying it would change
+// the spec right after creation, while Fleet is still resolving the chart
+// version, and a Fleet reconcile that reads a stale cached status then writes the
+// Bundle without a chart version (the agent installs the newest chart instead of
+// the pinned one). Omitting the field at 0 is equivalent for Fleet and keeps the
+// applied spec stable. The epoch never decreases, so once set the field stays set.
+func renderForceSyncGeneration(epoch int64) bool {
+	return epoch > 0
+}
+
 // retryEpochValue reads the durable retry-epoch counter (default 0). Every desired HelmOp is
-// rendered with spec.forceSyncGeneration = this value so completing a retry never resets it.
+// rendered with spec.forceSyncGeneration = this value (omitted while it is 0) so completing a
+// retry never resets it.
 func (r *AIWorkloadReconciler) retryEpochValue(w *aiplatformv1alpha1.AIWorkload) int64 {
 	if w.Annotations == nil {
 		return 0
@@ -864,7 +878,10 @@ func (r *AIWorkloadReconciler) ensureBlueprintHelmOp(
 		// forceSyncGeneration lives at the HelmOp spec top level (HelmOpSpec embeds
 		// BundleSpec→BundleDeploymentOptions inline), NOT under spec.helm — Fleet's HelmOp
 		// schema declares spec.forceSyncGeneration and rejects spec.helm.forceSyncGeneration.
-		_ = unstructured.SetNestedField(ho.Object, epoch, "spec", "forceSyncGeneration")
+		// Omitted at epoch 0 (see renderForceSyncGeneration).
+		if renderForceSyncGeneration(epoch) {
+			_ = unstructured.SetNestedField(ho.Object, epoch, "spec", "forceSyncGeneration")
+		}
 		_ = unstructured.SetNestedSlice(ho.Object, pair.targets, "spec", "targets")
 		if dependsOn != nil {
 			_ = unstructured.SetNestedSlice(ho.Object, dependsOn, "spec", "dependsOn")
@@ -1556,9 +1573,6 @@ func (r *AIWorkloadReconciler) ensureBlueprintGitFile(
 			"defaultNamespace": ns,
 			"helm":             helmSpec,
 			"targets":          pair.targets,
-			// forceSyncGeneration lives at the HelmOp spec top level (not under spec.helm) —
-			// Fleet's HelmOp schema declares spec.forceSyncGeneration.
-			"forceSyncGeneration": epoch,
 			"labels": map[string]any{
 				renderDigestLabel: renderDigestLabelValue(digest),
 				workloadUIDLabel:  string(w.UID),
@@ -1566,6 +1580,12 @@ func (r *AIWorkloadReconciler) ensureBlueprintGitFile(
 		}
 		if repoInfo.ClientSecret != "" {
 			helmOpSpec["helmSecretName"] = repoInfo.ClientSecret
+		}
+		// forceSyncGeneration lives at the HelmOp spec top level (not under spec.helm) —
+		// Fleet's HelmOp schema declares spec.forceSyncGeneration. Omitted at epoch 0
+		// (see renderForceSyncGeneration).
+		if renderForceSyncGeneration(epoch) {
+			helmOpSpec["forceSyncGeneration"] = epoch
 		}
 		if dependsOn != nil {
 			helmOpSpec["dependsOn"] = dependsOn
