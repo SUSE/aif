@@ -283,6 +283,11 @@ func (r *AIWorkloadReconciler) reconcileBlueprintStatus(ctx context.Context, w *
 	if err := r.cleanupStaleHelmOps(ctx, w, keys, legacyBundles); err != nil {
 		return ctrl.Result{}, false, err
 	}
+	// Repair Bundles Fleet generated without a chart version (see verifyBundleVersions).
+	versionResync, err := r.bundleVersionResync(ctx, w, keys)
+	if err != nil {
+		return ctrl.Result{}, false, err
+	}
 	// Prune baselines to match current desired HelmOp UIDs.
 	desiredUIDs := r.collectDesiredHelmOpUIDs(ctx, keys)
 	w.Status.RenderBaselines = pruneRenderBaselines(w.Status.RenderBaselines, desiredUIDs)
@@ -327,14 +332,14 @@ func (r *AIWorkloadReconciler) reconcileBlueprintStatus(ctx context.Context, w *
 		if len(held) > 0 {
 			msg += " " + heldConditionMessage(held, cells)
 		}
-		return ctrl.Result{RequeueAfter: r.markSwitching(w, msg)}, true, nil
+		return soonerRequeue(ctrl.Result{RequeueAfter: r.markSwitching(w, msg)}, ctrl.Result{RequeueAfter: versionResync}), true, nil
 	}
 	if len(held) > 0 {
 		setCondition(&w.Status.Conditions, conditionTypeReady, metav1.ConditionFalse, "WaitingForDependencies", truncateForCondition(heldConditionMessage(held, cells)), w.Generation)
-		return ctrl.Result{RequeueAfter: dependencyHoldRequeue}, true, nil
+		return soonerRequeue(ctrl.Result{RequeueAfter: dependencyHoldRequeue}, ctrl.Result{RequeueAfter: versionResync}), true, nil
 	}
 	setCondition(&w.Status.Conditions, conditionTypeReady, metav1.ConditionTrue, reasonReconciled, "Component bundles reconciled", w.Generation)
-	return ctrl.Result{}, true, nil
+	return ctrl.Result{RequeueAfter: versionResync}, true, nil
 }
 
 // validateDependsOn rejects unknown/self/duplicate references and dependency
