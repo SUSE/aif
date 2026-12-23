@@ -1,0 +1,46 @@
+suite: SUSE Inference Endpoint telemetry
+templates:
+  - templates/default-blueprints.yaml
+tests:
+  - it: offers telemetry without enabling collection on a plain install
+    documentSelector:
+      path: metadata.name
+      value: suse-inference-endpoint-1-1-0
+    asserts:
+      - equal:
+          path: metadata.labels["ai-factory.suse.com/source"]
+          value: bundled
+      - equal:
+          path: metadata.labels["ai-factory.suse.com/catalog"]
+          value: suse-default
+      - exists:
+          path: metadata.annotations["ai-factory.suse.com/telemetry"]
+      - lengthEqual:
+          path: spec.components
+          count: 2
+      - equal:
+          path: spec.components[0].values.aifTelemetry.metrics
+          value: false
+      - equal:
+          path: spec.components[0].values.routerSpec.otel.endpoint
+          value: ""
+      - equal:
+          path: spec.components[1].values.proxy_config.litellm_settings.callbacks
+          value: [detect_prompt_injection]
+      - equal:
+          path: spec.components[1].values.proxy_config.general_settings.store_prompts_in_spend_logs
+          value: false
+      - equal:
+          path: spec.components[1].values.serviceMonitor.enabled
+          value: false
+
+  - it: keeps the previous version available without the telemetry contract
+    documentSelector:
+      path: metadata.name
+      value: suse-inference-endpoint-1-0-1
+    asserts:
+      - equal:
+          path: spec.version
+          value: 1.0.1
+      - notExists:
+          path: metadata.annotations["ai-factory.suse.com/telemetry"]

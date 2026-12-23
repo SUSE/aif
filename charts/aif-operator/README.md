@@ -480,6 +480,10 @@ kubectl annotate settings.ai-factory.suse.com settings -n aif-operator ai-factor
 
 The chart ships a curated set of `Blueprint` CRs as plain YAML data files. A single template (`templates/default-blueprints.yaml`) discovers every file via `.Files.Glob`, injects the `ai-factory.suse.com/source: bundled` marker label, and renders each one — all gated by `defaultBlueprints.enabled`.
 
+SUSE Inference Endpoint 1.1.0 supports optional metrics and router traces.
+See [the telemetry integration guide](../../docs/inference-endpoint-telemetry.md)
+for the destination requirements, override contract and offline checks.
+
 ### Adding a blueprint
 
 1. Create one YAML file per blueprint **version** under `charts/aif-operator/files/blueprints/`. Adding a file is the only step — no template edits are needed.
