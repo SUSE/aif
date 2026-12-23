@@ -12,8 +12,10 @@ import BlueprintCustomizeStep from '../wizard/BlueprintCustomizeStep.vue';
 import BlueprintQuestionsStep from '../wizard/BlueprintQuestionsStep.vue';
 import TargetStep from '../wizard/TargetStep.vue';
 import { getBlueprint } from '../../../utils/blueprint-api';
-import { listAIWorkloads, getRegistryStatus, getCapabilities } from '../../../utils/operator-api';
+import { createAIWorkload, updateAIWorkload, listAIWorkloads, getRegistryStatus, getCapabilities } from '../../../utils/operator-api';
 import { fetchUserNamespaces } from '../../../services/rancher-apps';
+import * as discovery from '../../../services/telemetry-discovery';
+import type { Blueprint } from '../../../types/blueprint-types';
 import { listCatalogApps } from '../../../services/cluster-service';
 
 vi.mock('@shell/components/YamlEditor', async (importOriginal) => ({
@@ -354,5 +356,152 @@ describe('blueprint install wizard advanced customization capability', () => {
     vi.mocked(getCapabilities).mockReturnValue(new Promise(() => undefined));
     const { step } = await customizeStepIn('install');
     expect(step.props('advancedEditable')).toBe(false);
+  });
+});
+
+describe('Inference Endpoint telemetry', () => {
+  const file = path.resolve(__dirname, '../../../../../../charts/aif-operator/files/blueprints/inference-endpoint-litellm-vllm-1.1.0.yaml');
+  const ready = { metrics: 'ready', traces: 'ready', endpoint: 'gateway.obs.svc:4317' } as const;
+  const missing = { metrics: 'missing', traces: 'missing' } as const;
+  const active = [
+    { componentName: 'vllm', values: { aifTelemetry: { metrics: true }, routerSpec: { otel: { endpoint: ready.endpoint } } } },
+    { componentName: 'litellm', values: { proxy_config: { litellm_settings: {
+      callbacks: ['detect_prompt_injection', 'prometheus'], require_auth_for_metrics_endpoint: true,
+      prometheus_metrics_config: [{
+        group: 'inference',
+        metrics: [
+          'litellm_deployment_total_requests',
+          'litellm_deployment_failure_responses',
+          'litellm_input_tokens_metric',
+          'litellm_output_tokens_metric',
+          'litellm_request_total_latency_metric',
+        ],
+        include_labels: ['requested_model'],
+      }],
+    } } } },
+  ];
+
+  function bundled() {
+    const bp = yaml.load(readFileSync(file, 'utf8')) as Blueprint;
+    bp.metadata.labels = { ...bp.metadata.labels, 'ai-factory.suse.com/source': 'bundled', 'ai-factory.suse.com/catalog': 'suse-default' };
+    return bp;
+  }
+
+  beforeEach(() => {
+    vi.mocked(getBlueprint).mockResolvedValue(bundled());
+    vi.mocked(createAIWorkload).mockReset();
+    vi.mocked(updateAIWorkload).mockReset();
+    vi.spyOn(discovery, 'discoverTelemetry').mockResolvedValue(ready);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  async function review(ids = ['c-west'], manage = false) {
+    const wrapper = await setup(manage ? 'manage' : 'install', { instanceName: 'inference', instanceNamespace: 'apps' });
+    await button(wrapper, 'Next').trigger('click');
+    if (!manage) wrapper.findComponent(TargetStep).vm.$emit('update:clusters', ids);
+    await flushPromises();
+    await button(wrapper, 'Next').trigger('click');
+    await button(wrapper, 'Next').trigger('click');
+    await flushPromises();
+    return wrapper;
+  }
+
+  it('prepares a separate plan for each target and never adds a collector', async () => {
+    vi.mocked(discovery.discoverTelemetry).mockResolvedValueOnce(ready).mockResolvedValueOnce(missing);
+    const wrapper = await review(['c-west', 'c-east']);
+    expect(wrapper.findAll('.target-telemetry')).toHaveLength(2);
+    expect(wrapper.text()).toContain(ready.endpoint);
+    expect(wrapper.text()).toContain('No signal could be enabled');
+    await button(wrapper, 'Install').trigger('click');
+    await flushPromises();
+    const calls = vi.mocked(createAIWorkload).mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[0][2].componentValues).toEqual(active);
+    expect(calls[1][2].componentValues).toBeUndefined();
+  });
+
+  it('discards a late lookup after Off and retains the decision through navigation', async () => {
+    let finish!: (...args: [discovery.TelemetryTarget]) => void;
+    vi.mocked(discovery.discoverTelemetry).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const wrapper = await review();
+    expect(button(wrapper, 'Install').attributes('disabled')).toBeDefined();
+    await wrapper.get('.target-telemetry select').setValue('off');
+    finish(ready);
+    await flushPromises();
+    await button(wrapper, 'Previous').trigger('click');
+    await button(wrapper, 'Next').trigger('click');
+    await flushPromises();
+    expect(discovery.discoverTelemetry).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).not.toContain(ready.endpoint);
+    await button(wrapper, 'Install').trigger('click');
+    await flushPromises();
+    expect(vi.mocked(createAIWorkload).mock.calls[0][2].componentValues).toBeUndefined();
+  });
+
+  it('does not trust a guessed scrape credential and can opt into only metrics', async () => {
+    vi.mocked(discovery.discoverTelemetry).mockResolvedValue({ ...ready, metrics: 'confirm' });
+    const wrapper = await review();
+    const panel = wrapper.get('.target-telemetry');
+    expect(panel.text()).toContain('Confirm protected scraping');
+    await panel.get('select').setValue('custom');
+    await flushPromises();
+    expect(button(wrapper, 'Install').attributes('disabled')).toBeDefined();
+    await panel.findAll('input[type=checkbox]')[0].setValue(true);
+    await button(wrapper, 'Install').trigger('click');
+    await flushPromises();
+    expect(vi.mocked(createAIWorkload).mock.calls[0][2].componentValues).toEqual([
+      { componentName: 'vllm', values: { aifTelemetry: { metrics: true } } }, active[1],
+    ]);
+  });
+
+  it('requires a new check when the user chooses a custom local Service', async () => {
+    const wrapper = await review();
+    const panel = wrapper.get('.target-telemetry');
+    await panel.get('select').setValue('custom');
+    await flushPromises();
+    const [ns, service] = panel.findAll('input[type=text]');
+    await ns.setValue('obs');
+    await service.setValue('gateway');
+    expect(panel.text()).not.toContain(ready.endpoint);
+    await button(wrapper, 'Check again').trigger('click');
+    await flushPromises();
+    expect(discovery.discoverTelemetry).toHaveBeenLastCalledWith(expect.anything(), 'c-west', expect.any(String), 'obs', 'gateway');
+    await panel.findAll('input[type=checkbox]')[1].setValue(true);
+    await button(wrapper, 'Install').trigger('click');
+    await flushPromises();
+    expect(vi.mocked(createAIWorkload).mock.calls[0][2].componentValues).toEqual([
+      { componentName: 'vllm', values: { routerSpec: { otel: { endpoint: ready.endpoint } } } },
+    ]);
+  });
+
+  it('leaves existing deployments unchanged until the user asks to turn telemetry off', async () => {
+    const workload = {
+      apiVersion: 'ai-factory.suse.com/v1alpha1', kind: 'AIWorkload',
+      metadata: { name: 'inference', namespace: 'apps' },
+      spec: {
+        source: { sourceType: 'Blueprint' as const, blueprint: { name: 'suse-inference-endpoint', version: '1.1.0' } },
+        displayName: 'SUSE Inference Endpoint', targetNamespace: 'apps', targetClusters: ['c-west'], componentValues: active,
+      },
+    };
+    vi.mocked(listAIWorkloads).mockResolvedValue({ items: [workload] });
+    const wrapper = await review([], true);
+    expect(discovery.discoverTelemetry).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain(ready.endpoint);
+    await button(wrapper, 'Save').trigger('click');
+    await flushPromises();
+    expect(vi.mocked(updateAIWorkload).mock.calls[0][2].componentValues).toEqual(active);
+    await wrapper.get('.target-telemetry select').setValue('off');
+    await button(wrapper, 'Save').trigger('click');
+    await flushPromises();
+    expect(vi.mocked(updateAIWorkload).mock.calls[1][2].componentValues).toBeUndefined();
+  });
+
+  it('ignores foreign profiles rather than accepting arbitrary Helm patches', async () => {
+    const bp = bundled();
+    bp.metadata.annotations = { 'ai-factory.suse.com/telemetry': '{"version":1,"metrics":{"vllm":{"extraObjects":[]}}}' };
+    vi.mocked(getBlueprint).mockResolvedValue(bp);
+    const wrapper = await review();
+    expect(wrapper.find('.target-telemetry').exists()).toBe(false);
+    expect(discovery.discoverTelemetry).not.toHaveBeenCalled();
   });
 });
