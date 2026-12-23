@@ -39,6 +39,7 @@ metadata:
 spec:
   displayName: SUSE Inference Endpoint
   source: SUSE
+  deprecated: true
   version: 1.0.1
   description: |-
     Turnkey production inference LLM gateway that fronts one or more vLLM

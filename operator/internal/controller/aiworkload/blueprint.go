@@ -157,13 +157,9 @@ func (r *AIWorkloadReconciler) reconcileBlueprintStatus(ctx context.Context, w *
 	}
 
 	// Step 2: populate FleetBundleNames from components on first reconcile.
+	// Later version changes keep it current through syncFleetBundleNames (Step 4).
 	if len(w.Spec.FleetBundleNames) == 0 {
-		names := make([]string, 0, len(bp.Spec.Components))
-		for _, c := range bp.Spec.Components {
-			name := naming.TruncateDNS1123Label(w.Name+"-"+naming.Slugify(c.ChartName), 63)
-			names = append(names, name)
-		}
-		w.Spec.FleetBundleNames = names
+		w.Spec.FleetBundleNames = blueprintBundleNames(w.Name, bp.Spec.Components)
 		if err := r.Update(ctx, w); err != nil {
 			return ctrl.Result{}, false, err
 		}
@@ -281,6 +277,11 @@ func (r *AIWorkloadReconciler) reconcileBlueprintStatus(ctx context.Context, w *
 	// path needed.
 	keys := desiredHelmOpKeys(w.Name, w.Spec.TargetClusters, enabledComponents, w.Spec.DeployStrategy)
 	if err := r.cleanupStaleHelmOps(ctx, w, keys, legacyBundles); err != nil {
+		return ctrl.Result{}, false, err
+	}
+	// Only after cleanup succeeded: stale names are still needed until then
+	// (backfillOwnerLabels finds unlabelled legacy objects through them).
+	if err := r.syncFleetBundleNames(ctx, w, bp.Spec.Components); err != nil {
 		return ctrl.Result{}, false, err
 	}
 	// Prune baselines to match current desired HelmOp UIDs.
@@ -2238,6 +2239,36 @@ func (r *AIWorkloadReconciler) cleanupStaleHelmOps(ctx context.Context, w *aipla
 			}
 		}
 	}
+	return nil
+}
+
+// syncFleetBundleNames keeps spec.fleetBundleNames equal to the bundle names of
+// the Blueprint version being rendered. Step 2 records them only on the first
+// reconcile, so a version that adds, removes or renames a component would
+// otherwise leave the list stale, and the deletion and retry paths that read it
+// would miss the new bundles (a GitOps workload would leave their git files,
+// and so their deployments, behind).
+//
+// It patches only that field, on a copy, so the reconcile pass keeps its
+// in-memory status; it then takes the new resourceVersion and generation so the
+// status write at the end of the pass does not conflict. intentDigest leaves the
+// field out, so the change does not supersede an in-flight operation.
+func (r *AIWorkloadReconciler) syncFleetBundleNames(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, components []aiplatformv1alpha1.BlueprintComponent) error {
+	names := blueprintBundleNames(w.Name, components)
+	if slices.Equal(names, w.Spec.FleetBundleNames) {
+		return nil
+	}
+	patch, err := json.Marshal(map[string]any{"spec": map[string]any{"fleetBundleNames": names}})
+	if err != nil {
+		return err
+	}
+	obj := &aiplatformv1alpha1.AIWorkload{ObjectMeta: metav1.ObjectMeta{Name: w.Name, Namespace: w.Namespace}}
+	if err := r.Patch(ctx, obj, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		return fmt.Errorf("record fleetBundleNames: %w", err)
+	}
+	w.Spec.FleetBundleNames = names
+	w.ResourceVersion = obj.ResourceVersion
+	w.Generation = obj.Generation
 	return nil
 }
 

@@ -506,3 +506,65 @@ Blueprint or workload is saved; Blueprints applied another way (Helm, git) are c
 when the component renders. The name `aif-builtin` can't be used for a custom
 repository. Installing a Blueprint that uses it needs this operator version; an older
 operator reports the `aif-builtin` repository as not ready.
+
+## Bundled Blueprints
+
+- **`simple-chatbot-with-rag` (1.0.3):**
+  - Configured `dependsOn` on `open-webui` (`ollama`, `open-webui-mcpo`) so the chat UI rollout waits until the Ollama backend and MCP memory tool are ready.
+  - Updated `ollama` chart to `1.96.0` and `open-webui` chart to `19.0.0`.
+  - Configured `DEFAULT_MODEL_METADATA` (`file_context: true`, `builtin_tools: false`) and `RETRIEVAL_SYSTEM_CONTEXT: true` in open-webui values to enable reliable classic prompt RAG on small models (`qwen2.5:3b`) without overwhelming them with native agentic tool schemas.
+  - TLS generation on the open-webui Ingress is now handled via a blueprint Kustomize post-render overlay generating a self-signed CA and Issuer (`suse-private-ai`).
+  - Disabled open-webui's OpenAI API connection (`enableOpenaiApi: false`). Earlier versions left the chart default, a connection to `https://api.openai.com/v1` with a placeholder key, although chat models come from the bundled Ollama.
+- **`simple-chatbot-with-rag-vllm` (1.0.2):**
+  - Configured `dependsOn` on `open-webui` (`vllm-stack`, `milvus`, `open-webui-mcpo`) to ensure database and LLM serving endpoints are ready before Open WebUI deploys, preventing startup connection crashes and Fleet reconciliation conflicts.
+  - Switched from `vllm` to `vllm-stack` (`0.1.14`), updating service endpoints to `vllm-stack-router-service`.
+  - Updated `milvus` chart to `5.0.25` and `open-webui` chart to `19.0.0`.
+  - Configured `DEFAULT_MODEL_METADATA` (`file_context: true`, `builtin_tools: false`) and `RETRIEVAL_SYSTEM_CONTEXT: true` in open-webui values to enable reliable classic prompt RAG on small models (`phi3-mini-4k`) without overwhelming them with native agentic tool schemas.
+  - TLS generation on the open-webui Ingress is now handled via a blueprint Kustomize post-render overlay generating a self-signed CA and Issuer (`suse-private-ai`).
+- **`suse-inference-endpoint` (1.0.2):**
+  - Configured `dependsOn` on `litellm` (`vllm-stack`) so the proxy gateway waits until the vLLM router and model serving engines are ready.
+  - Switched from `vllm` to `vllm-stack` (`0.1.14`) and updated `litellm` chart to `1.106.4`.
+- **Deprecated previous blueprint versions:** `simple-chatbot-with-rag` 1.0.1 and 1.0.2, `simple-chatbot-with-rag-vllm` 1.0.1, and `suse-inference-endpoint` 1.0.1 are marked deprecated.
+
+### Upgrade notes for open-webui blueprints
+
+- **Back up before upgrading:** `simple-chatbot-with-rag` `1.0.3` and `simple-chatbot-with-rag-vllm` `1.0.2` have rollback disabled, because open-webui 0.14 migrates its database to a schema older versions cannot read. Take a VolumeSnapshot (or your usual backup) of the open-webui data PVC `open-webui`, and for `simple-chatbot-with-rag-vllm` also the Milvus PVCs `milvus`, `milvus-minio` and `data-milvus-etcd-0`.
+- **Classic Prompt RAG on Small Models (`qwen2.5:3b` / `phi3-mini-4k`):** Open WebUI 0.13+ replaces direct prompt context injection with native agentic tool calling (`query_knowledge_files`, `view_file`) by default. For smaller LLMs, the 20+ injected tool schemas (7KB+ of context) overwhelm the model, causing it to fail at calling the search tool and state that it doesn't know about uploaded documents. Blueprint versions `simple-chatbot-with-rag-1.0.3` and `simple-chatbot-with-rag-vllm-1.0.2` set `DEFAULT_MODEL_METADATA` (`file_context: true`, `builtin_tools: false`) and `RETRIEVAL_SYSTEM_CONTEXT: true` to restore classic prompt RAG automatically for dynamically discovered models.
+  - **Upgraded workloads get these defaults too:** open-webui 0.6.41, used by the previous blueprint versions, has no `DEFAULT_MODEL_METADATA` setting, so on its first start after the upgrade open-webui 0.14 stores the blueprint's value. Models customized under **Workspace → Models** in 0.6.41 have no `file_context` or `builtin_tools` capability of their own, so they inherit the defaults as well. The global values are shown under **Admin Panel → Settings → Models → Model Defaults → Model Capabilities**.
+  - **Models saved in the 0.14 model editor:** Saving a model under **Workspace → Models** after the upgrade (or on a new install) stores that model's own **Capabilities**, which take precedence over the defaults. For such a model, check that **Preload files** (`file_context`) is **ON** and **Builtin Tools** is **OFF**.
+- **OpenAI API connection in `simple-chatbot-with-rag` 1.0.2 -> 1.0.3:** open-webui stores whether its OpenAI API connection is enabled in its database on first start, so `enableOpenaiApi: false` applies to new installs only. On an upgraded workload, remove the unused `https://api.openai.com/v1` connection as an open-webui admin under **Admin Panel → Settings → Connections** by turning off **OpenAI API**.
+- **Let's Encrypt and TLS configuration changes:** Application Collection `open-webui` chart `19.0.0` dropped the built-in `tls-letsencrypt.yaml` and `tls-selfsigned.yaml` templates. Blueprint versions `simple-chatbot-with-rag-1.0.3` and `simple-chatbot-with-rag-vllm-1.0.2` replace self-signed certificate generation with a Kustomize overlay that creates a self-signed CA and Issuer named `suse-private-ai`.
+- **Breaking change for existing Let's Encrypt deployments:** If an existing workload deployed using blueprint version `1.0.2` (or earlier) configured Let's Encrypt via `global.tls.source: letsEncrypt` or `global.tls.letsEncrypt`, those values are ignored by chart `19.0.0`. Upgrading the workload to `1.0.3` will overwrite the existing TLS Secret with a self-signed certificate issued by the blueprint's Kustomize overlay CA, resulting in browser SSL/TLS certificate warnings.
+- **Migration:** To use Let's Encrypt or an enterprise CA when upgrading to or installing `simple-chatbot-with-rag` `1.0.3` or `simple-chatbot-with-rag-vllm` `1.0.2`, configure a cert-manager `ClusterIssuer` (or namespaced `Issuer`) on the cluster. Then, in the workload's `componentValues`, change the values of the two cert-manager annotations the open-webui component already sets:
+  ```yaml
+  ingress:
+    annotations:
+      cert-manager.io/issuer: letsencrypt-prod
+      cert-manager.io/issuer-kind: ClusterIssuer
+  ```
+  For a namespaced `Issuer` of your own, set `cert-manager.io/issuer` to its name and keep `cert-manager.io/issuer-kind: Issuer`. Do not use the `cert-manager.io/cluster-issuer` annotation: the blueprint's two defaults stay on the Ingress (setting them to `null` in `componentValues` does not remove them), and cert-manager refuses an Ingress that has `cert-manager.io/cluster-issuer` together with `cert-manager.io/issuer` or `cert-manager.io/issuer-kind`, so no certificate is issued. With an override the blueprint still creates its self-signed CA and Issuers; they are unused.
+- **Self-signed CA may be reissued:** The blueprint's CA Certificate `suse-private-ai-selfsigned-ca` no longer carries the empty `dnsNames` entry the old chart set, so cert-manager may issue the CA again after the upgrade, possibly with a new key. If you imported the old CA into browsers or trust stores, import the new one once the upgrade has finished:
+  ```bash
+  kubectl get secret suse-private-ai-root-secret -n <workload-namespace> \
+    -o jsonpath='{.data.ca\.crt}' | base64 -d > suse-private-ai-ca.crt
+  ```
+- **Required step after upgrading `simple-chatbot-with-rag-vllm` 1.0.1 -> 1.0.2: reconnect open-webui to vLLM.** Blueprint `1.0.2` replaces the `vllm` chart with `vllm-stack`, which renames the router Service from `vllm-router-service` to `vllm-stack-router-service`. open-webui saves its OpenAI connection URL in its database on first start and ignores the chart value afterwards, so an upgraded workload keeps calling `http://vllm-router-service/v1` and chat stops working. Once the upgrade has finished, as an open-webui admin:
+  1. Open **Admin Panel → Settings → Connections**.
+  2. Under **OpenAI API**, edit the connection `http://vllm-router-service/v1`.
+  3. Change the URL to `http://vllm-stack-router-service/v1`, keep the key (`dummy`), and save.
+
+  Model names do not change, so existing chats and model presets keep working. Do not change the URL before upgrading: `vllm-stack-router-service` does not exist until `1.0.2` is deployed.
+- **Required step after upgrading `simple-chatbot-with-rag-vllm` 1.0.1 -> 1.0.2: connect open-webui to MCP memory tool.** open-webui stores tool server connections in its database on first start and ignores `TOOL_SERVER_CONNECTIONS` from environment variables afterwards. To enable the MCP memory tool (`open-webui-mcpo`) on an upgraded workload, as an open-webui admin:
+  1. Open **Admin Panel → Settings → Tools**.
+  2. Add a new tool connection with URL `http://open-webui-mcpo:8000/memory` and specification path `openapi.json`.
+
+### Upgrade notes for suse-inference-endpoint blueprint
+
+- **Back up before upgrading:** `1.0.2` has rollback disabled, because the LiteLLM migration job updates the database schema for LiteLLM 1.106. Take a VolumeSnapshot (or your usual backup) of the PostgreSQL PVC `data-litellm-postgresql-0`.
+- **vLLM router Service renamed (1.0.1 -> 1.0.2), action needed for models added through the UI or API:** Blueprint `1.0.2` replaces the `vllm` chart with `vllm-stack`, which renames the router Service from `vllm-router-service` to `vllm-stack-router-service`. Models defined in the blueprint (`proxy_config.model_list`) are updated by the upgrade. Models added later through the LiteLLM Admin UI or API are stored in the database and keep pointing at `http://vllm-router-service`. Once the upgrade has finished, open **Models** in the LiteLLM Admin UI, and for each such model choose **Edit**, set **API Base** to `http://vllm-stack-router-service:80/v1`, and save. Do not change it before upgrading. Other in-cluster clients that call `vllm-router-service` directly need the same change.
+
+- **PostgreSQL data volume (1.0.1 -> 1.0.2), no action needed:** Blueprint `1.0.1` set `litellm.postgresql.persistence.storageClass: local-path`, but the PostgreSQL subchart reads `persistence.storageClassName` and ignores `storageClass`. The `1.0.1` PostgreSQL PVC was therefore already created with the cluster's default StorageClass. Blueprint `1.0.2` renders the same StatefulSet `volumeClaimTemplates`, so the upgrade keeps the existing PVC and its data. To pin a StorageClass, set `litellm.postgresql.persistence.storageClassName` in the workload's `componentValues`.
+- **vLLM model cache volume (1.0.1 -> 1.0.2):** The `vllm-stack` chart creates a new model cache PVC (`vllm-stack-<model>-storage-claim`) with the cluster's default StorageClass. The `1.0.1` PVC (`vllm-<model>-storage-claim`, `local-path`) is removed with the old `vllm` release, so model weights are downloaded again on first start after the upgrade.
+- **PostgreSQL superuser password:** Blueprint `1.0.2` drops the `postgres-password` key that `1.0.1` set under `litellm.postgresql.auth`. The PostgreSQL subchart never read it (its key is `postgresPassword`), so the superuser password is still a random value generated on first install and kept in the `litellm-postgresql` Secret; upgrades reuse it. LiteLLM connects as the `litellm` user, not the superuser.
+  - **Reinstalling in the same namespace:** Deleting a workload does not delete the PostgreSQL PVC `data-litellm-postgresql-0`. A new install in the same namespace reuses the old database, whose superuser password no longer matches the new Secret, and PostgreSQL logs `FATAL: password authentication failed for user "postgres"`. Delete the PVC before reinstalling for a clean database, or follow the password synchronization steps in the blueprint description to keep the data.
+

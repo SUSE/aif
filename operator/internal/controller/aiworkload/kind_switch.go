@@ -558,7 +558,11 @@ func (r *AIWorkloadReconciler) clock() time.Time {
 // unsettled names, as "<bundle> on <clusters>", the bundles given up on after
 // keepReleaseTimeout whose BundleDeployments still had not applied the release.
 func (r *AIWorkloadReconciler) releaseKeepResources(ctx context.Context, w *aiplatformv1alpha1.AIWorkload) (wait bool, unsettled []string, err error) {
-	for _, name := range w.Spec.FleetBundleNames {
+	names, err := r.allWorkloadBundleNames(ctx, w)
+	if err != nil {
+		return false, nil, err
+	}
+	for _, name := range names {
 		objs, err := r.ownedFleetObjects(ctx, w, name)
 		if err != nil {
 			return false, nil, err
@@ -634,9 +638,10 @@ func (r *AIWorkloadReconciler) releaseBeforeDelete(ctx context.Context, w *aipla
 		if beforeDeadline {
 			log.FromContext(ctx).Error(err, "clearing keepResources failed, keeping finalizer and retrying")
 			// A fixed message, so the recorder folds the retries into one event.
+			names := w.Spec.FleetBundleNames
 			r.event(w, corev1.EventTypeWarning, reasonKeepResourcesReleaseRetrying,
 				"Deletion waits to clear keepResources on Fleet objects %s and retries for up to %s.",
-				strings.Join(w.Spec.FleetBundleNames, ", "), keepReleaseDeleteDeadline)
+				strings.Join(names, ", "), keepReleaseDeleteDeadline)
 			return ctrl.Result{}, true, err
 		}
 		r.warnKeepNotReleased(ctx, w, fmt.Sprintf("could not clear keepResources on Fleet objects %s%s within %s of deletion (%v)",
