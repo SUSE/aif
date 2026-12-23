@@ -25,6 +25,63 @@ suseai:
     verifyHint: Verify that the operator deployment is running, then retry.
     retry: Retry Connection
   pages:
+    overview:
+      running: Running
+      degraded: Degraded
+      failed: Failed
+      pending: Pending
+      unknown: Unknown
+      unreported: No report
+      workloads: Workloads
+      blueprints: Blueprints
+      catalogs: Blueprint catalogs
+      clusters: Cluster names
+      repos: Chart repositories
+      denied: 'Access denied for {name}.'
+      stale: '{name} could not be refreshed. Showing data from {time}.'
+      unavailable: '{name} unavailable.'
+      bundled: SUSE Blueprints (built-in)
+      phaseFilter: 'Workload phase {phase}'
+      title: Overview
+      subtitle: Deployment status reported by AI Factory. Application health requires runtime checks.
+      byPhase: Workloads by phase
+      rollouts: Blueprint rollouts
+      targets: Deployment targets
+      blueprint: Blueprint
+      rolloutHint: Running / total by requested version · Excludes direct apps
+      targetHint: Running / total per cluster · Includes direct apps
+      noBlueprints: No requested blueprint versions in this selection.
+      noTargets: No deployment targets in this selection.
+      filtered: Filtered workloads
+      count: '{visible} of {total} workloads'
+      inspect: Select a row to inspect its deployment targets
+      overall: Badges show the overall workload phase
+      clear: Clear filters
+      filters: More filters
+      allNamespaces: All namespaces
+      allSources: All sources
+      app: Direct app
+      noMatch: No workloads match these filters.
+      empty: No workloads have been recorded.
+      previous: Previous
+      page: 'Page {current} of {pages}'
+      next: Next
+      lastRead: 'Workloads read at {time}'
+      actions: Quick actions
+      behind: Waiting for the requested generation
+      noTargetReport: No target report
+      runningTargets: '{count} targets running'
+      requested: Requested
+      deprecated: Deprecated
+      missingVersion: Version not found
+      certified: Last certified
+      placements: '{running} of {total} reported placements running'
+      noCells: No component reports
+      operation: Latest operation
+      matrix: 'Deployment targets for {name}'
+      unmatched: Outside requested targets
+      openRelease: Open release
+      openNamespace: Open namespace
     about:
       title: About
       sections:

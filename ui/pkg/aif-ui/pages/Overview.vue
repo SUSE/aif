@@ -1,521 +1,548 @@
 <script lang="ts" setup>
-import { ref, computed, onMounted, onUnmounted, getCurrentInstance } from 'vue';
-import { Banner }    from '@components/Banner';
-import { BadgeState } from '@components/BadgeState';
-import CountBox      from '@shell/components/CountBox';
-import Loading       from '@shell/components/Loading';
-import {
-  OPERATOR_UNREACHABLE, checkOperatorConnection, getConnectionError, isOperatorUnreachable, operatorErrorMessage,
-  recheckOperatorConnection,
-} from '../utils/operator-config';
-import { useT } from '../composables/useT';
+import { computed, getCurrentInstance, nextTick, ref, watch } from 'vue';
+import { Banner } from '@components/Banner';
+import { RcButton } from '@components/RcButton';
+import Loading from '@shell/components/Loading';
 import OperatorErrorBanner from '../components/OperatorErrorBanner.vue';
-import { listAIWorkloads }           from '../utils/operator-api';
-import { listBlueprints, groupBlueprintsByFamily, latestVersion } from '../utils/blueprint-api';
-import { phaseBadgeColor, phaseBadgeIcon } from '../utils/workload-status';
-import type { AIWorkload } from '../types/aiworkload-types';
-import type { Blueprint }                   from '../types/blueprint-types';
-import { PRODUCT, PAGE_TYPES }              from '../config/suseai';
-import ClusterChips from '../formatters/ClusterChips.vue';
-import { getClusters } from '../services/cluster-service';
-import type { ClusterInfo } from '../types/rancher-types';
-import { fetchManagedRepos } from '../services/app-collection';
-import type { ManagedRepo } from '../services/app-collection';
-import { requestErrorMessage } from '../utils/rancher-request';
+import { useOverviewData } from '../composables/useOverviewData';
+import { useT } from '../composables/useT';
+import { PAGE_TYPES, PRODUCT } from '../config/suseai';
+import type { Dispatchable } from '../types/rancher-types';
+import { overviewCatalogs, overviewRows, phases, rolloutGroups, type GroupBy, type Phase } from '../utils/overview';
+import OverviewWorkload from './components/OverviewWorkload.vue';
 import RepositoryHealthBanner from './components/RepositoryHealthBanner.vue';
 
-const vm      = getCurrentInstance()!.proxy as any;
-const t       = useT();
-const router  = vm.$router;
-const route   = vm.$route;
-const cluster = (route?.params?.cluster as string) || '_';
+const vm = getCurrentInstance()?.proxy as unknown as { $store: Dispatchable; $route: { params: { cluster?: string } } };
+const t = useT();
+const { workloads, blueprints, catalogs, clusters, repositories, busy, operatorError, refresh } = useOverviewData(vm.$store);
+const phase = ref<Phase | ''>('');
+const view = ref<GroupBy>('blueprint');
+const selected = ref('');
+const namespace = ref('');
+const source = ref('');
+const catalog = ref('');
+const page = ref(1);
+const pageSize = 25;
+const expanded = ref<string>();
+const legend = ref<HTMLElement>();
 
-const loading         = ref(true);
-const error           = ref<string | null>(null);
-const operatorError   = ref<string | null>(null);
-const workloads  = ref<AIWorkload[]>([]);
-const blueprints = ref<Blueprint[]>([]);
-const clusters   = ref<ClusterInfo[]>([]);
-const repositories = ref<ManagedRepo[]>([]);
-const repositoryError = ref('');
+const phaseNames = computed<Record<Phase, string>>(() => ({
+  Running: t('suseai.pages.overview.running', 'Running'),
+  Degraded: t('suseai.pages.overview.degraded', 'Degraded'),
+  Failed: t('suseai.pages.overview.failed', 'Failed'),
+  Pending: t('suseai.pages.overview.pending', 'Pending'),
+  Unknown: t('suseai.pages.overview.unknown', 'Unknown'),
+  Unreported: t('suseai.pages.overview.unreported', 'No report'),
+}));
 
-// ── Computed stats ─────────────────────────────────────────────────────────────
-const totalWorkloads   = computed(() => workloads.value.length);
-const runningWorkloads = computed(() => workloads.value.filter(w => w.status?.phase === 'Running').length);
-const degradedWorkloads = computed(() => workloads.value.filter(w => w.status?.phase === 'Degraded').length);
-const failedWorkloads  = computed(() => workloads.value.filter(w => w.status?.phase === 'Failed').length);
-const issueWorkloads   = computed(() => degradedWorkloads.value + failedWorkloads.value);
+const sources = computed(() => [
+  { name: t('suseai.pages.overview.workloads', 'Workloads'), ...workloads.value },
+  { name: t('suseai.pages.overview.blueprints', 'Blueprints'), ...blueprints.value },
+  { name: t('suseai.pages.overview.catalogs', 'Blueprint catalogs'), ...catalogs.value },
+  { name: t('suseai.pages.overview.clusters', 'Cluster names'), ...clusters.value },
+  { name: t('suseai.pages.overview.repos', 'Chart repositories'), ...repositories.value },
+]);
+const warnings = computed(() => sources.value.filter(s => s.error).map(s => {
+  if (s.error === 'denied') return t('suseai.pages.overview.denied', 'Access denied for {name}.', { name: s.name });
+  if (s.readAt) return t('suseai.pages.overview.stale', '{name} could not be refreshed. Showing data from {time}.', {
+    name: s.name, time: s.readAt.toLocaleString(),
+  });
+  return t('suseai.pages.overview.unavailable', '{name} unavailable.', { name: s.name });
+}));
 
-const activeBlueprintFamilies = computed(() => {
-  const families = groupBlueprintsByFamily(blueprints.value);
-  let count = 0;
-  for (const versions of families.values()) {
-    if (versions.some(bp => !bp.spec.deprecated)) count++;
-  }
-  return count;
+const clusterNames = computed(() => new Map(clusters.value.items.map(c => [c.id, c.name && c.name !== c.id ? `${c.name} (${c.id})` : c.id])));
+const rows = computed(() => overviewRows(workloads.value.items, blueprints.value.items));
+const namespaces = computed(() => [...new Set(rows.value.map(row => row.workload.metadata.namespace))].sort());
+const catalogOptions = computed(() => catalogs.value.readAt ? overviewCatalogs(catalogs.value.items, blueprints.value.items,
+  t('suseai.pages.overview.bundled', 'SUSE Blueprints (built-in)')) : []);
+const activeCatalog = computed(() => catalogOptions.value.find(c => c.id === catalog.value));
+const scoped = computed(() => rows.value.filter(({ workload: w }) =>
+  (!namespace.value || namespace.value === w.metadata.namespace) &&
+  (!source.value || source.value === w.spec.source.sourceType) &&
+  (!activeCatalog.value || activeCatalog.value.families.has(w.spec.source.blueprint?.name || ''))));
+
+const distribution = computed(() => {
+  const counts = new Map<Phase, number>();
+  for (const row of scoped.value) counts.set(row.phase, (counts.get(row.phase) || 0) + 1);
+  return phases.filter(p => p !== 'Unreported' || counts.has(p) || phase.value === p)
+    .map(p => ({ phase: p, count: counts.get(p) || 0 }));
+});
+const donut = computed(() => {
+  if (!scoped.value.length) return 'var(--border)';
+  let offset = 0;
+  const segments = distribution.value.filter(d => d.count).map(d => {
+    const start = offset;
+    offset += d.count * 100 / scoped.value.length;
+    return `var(--phase-${d.phase}) ${start}% ${offset}%`;
+  });
+  return `conic-gradient(${segments.join(', ')})`;
 });
 
-// Most recent 5 workloads for the activity feed
-const recentWorkloads = computed(() => workloads.value.slice(0, 5));
+const groups = computed(() => rolloutGroups(scoped.value, view.value, clusterNames.value).map(g => ({
+  ...g, description: phases.filter(p => g.counts.has(p)).map(p => `${g.counts.get(p)} ${phaseNames.value[p]}`).join(', '),
+})));
+const activeGroup = computed(() => groups.value.find(g => g.key === selected.value));
+const filtered = computed(() => scoped.value.filter(row => {
+  if (phase.value && row.phase !== phase.value) return false;
+  if (!selected.value) return true;
+  if (view.value === 'blueprint') return row.blueprintKey === selected.value;
+  return row.targets.some(target => target.id === selected.value);
+}));
+const context = computed(() => [
+  phase.value && t('suseai.pages.overview.phaseFilter', 'Workload phase {phase}', { phase: phaseNames.value[phase.value] }),
+  activeGroup.value?.name || selected.value, namespace.value,
+  source.value === 'App' ? t('suseai.pages.overview.app', 'Direct app') : source.value && t('suseai.pages.overview.blueprint', 'Blueprint'),
+  activeCatalog.value?.name,
+].filter(Boolean).join(' · '));
+const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)));
+const visible = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize));
 
-// Active (non-deprecated) blueprint families with their latest version
-const activeBlueprintList = computed(() => {
-  const families = groupBlueprintsByFamily(blueprints.value);
-  const result: { family: string; latest: Blueprint }[] = [];
-  for (const [family, versions] of families.entries()) {
-    const active = versions.filter(bp => !bp.spec.deprecated);
-    if (active.length > 0) {
-      result.push({ family, latest: latestVersion(active) });
-    }
+// Preserve an inspector through polling, but never transfer it to a recreated workload.
+watch(visible, items => {
+  if (expanded.value === undefined && items.length) {
+    expanded.value = (items.find(row => row.issue && row.targets.length > 1) || items[0]).key;
   }
-  return result.slice(0, 5);
+  if (page.value > pages.value) page.value = pages.value;
+});
+watch([phase, selected, namespace, source, catalog], () => {
+  page.value = 1;
+  expanded.value = '';
+});
+watch(catalogOptions, () => {
+  if (!activeCatalog.value) catalog.value = '';
+});
+watch(workloads, s => {
+  if (s.error === 'denied') reset(false);
 });
 
-// ── Helpers ────────────────────────────────────────────────────────────────────
-function workloadSourceLabel(w: AIWorkload): string {
-  if (w.spec.source.sourceType === 'App') return w.spec.source.app?.chartName || '—';
-  return `${ w.spec.source.blueprint?.name || '—' } v${ w.spec.source.blueprint?.version || '' }`;
+function changeView(groupBy: GroupBy) {
+  if (view.value !== groupBy) selected.value = '';
+  view.value = groupBy;
 }
 
-// ── Navigation ─────────────────────────────────────────────────────────────────
-function goTo(pageType: string) {
-  router.push({ name: `c-cluster-${ PRODUCT }-${ pageType }`, params: { cluster } });
+function reset(focus = true) {
+  phase.value = '';
+  selected.value = namespace.value = source.value = catalog.value = '';
+  if (focus) nextTick(() => legend.value?.querySelector('button')?.focus());
 }
 
-// ── Data loading ───────────────────────────────────────────────────────────────
-async function refresh() {
-  loading.value = true;
-  error.value   = null;
-  await checkOperatorConnection();
-  operatorError.value = getConnectionError();
-  if (operatorError.value) {
-    loading.value = false;
-    return;
-  }
-  try {
-    const [wlResult, bpResult, clResult] = await Promise.all([
-      listAIWorkloads(),
-      listBlueprints().catch(() => ({ items: [] as Blueprint[] })),
-      getClusters(vm.$store).catch(() => [] as ClusterInfo[]),
-      refreshRepositoryHealth(),
-    ]);
-    workloads.value  = wlResult.items || [];
-    blueprints.value = bpResult.items || [];
-    clusters.value   = clResult;
-  } catch (e: any) {
-    error.value = operatorErrorMessage(e, t, 'Failed to load overview data');
-  } finally {
-    loading.value = false;
-  }
+function location(pageType: string) {
+  return { name: `c-cluster-${PRODUCT}-${pageType}`, params: { cluster: vm.$route.params.cluster || '_' } };
 }
-
-async function refreshRepositoryHealth() {
-  try {
-    repositories.value = await fetchManagedRepos(vm.$store);
-    repositoryError.value = '';
-  } catch (e) {
-    repositories.value = [];
-    repositoryError.value = requestErrorMessage(e);
-  }
-}
-
-async function retryConnection() {
-  loading.value = true;
-  await checkOperatorConnection(true);
-  operatorError.value = getConnectionError();
-  if (!operatorError.value) await refresh();
-  else loading.value = false;
-}
-
-async function silentRefresh() {
-  if (loading.value) return;
-  // The banner is up: re-check the connection instead of polling, and reload
-  // once the operator is back so the banner clears.
-  if (operatorError.value) {
-    if (await recheckOperatorConnection()) await refresh();
-
-    return;
-  }
-  try {
-    const [wlResult] = await Promise.all([listAIWorkloads(), refreshRepositoryHealth()]);
-    workloads.value = wlResult.items || [];
-  } catch (e) {
-    // The operator stopped answering: show the banner, which the branch above
-    // clears once it is back. Other errors stay silent.
-    if (isOperatorUnreachable(e)) operatorError.value = OPERATOR_UNREACHABLE;
-  }
-}
-
-let pollTimer: ReturnType<typeof setInterval> | null = null;
-
-onMounted(() => {
-  refresh();
-  pollTimer = setInterval(silentRefresh, 10_000);
-});
-
-onUnmounted(() => {
-  if (pollTimer) clearInterval(pollTimer);
-});
 </script>
 
 <template>
   <main class="main-layout">
-    <div class="outlet">
-      <header class="page-header">
-        <h1>Overview</h1>
-        <button
-          class="btn role-secondary"
-          :disabled="loading"
+    <div class="outlet overview">
+      <header class="heading">
+        <div>
+          <h1>{{ t('suseai.pages.overview.title', 'Overview') }}</h1>
+          <p>{{ t('suseai.pages.overview.subtitle', 'Deployment status reported by AI Factory. Application health requires runtime checks.') }}</p>
+        </div>
+        <RcButton
           type="button"
-          @click="refresh"
+          variant="secondary"
+          :disabled="busy"
+          :aria-busy="busy"
+          @click="refresh()"
         >
-          <i v-if="loading" class="icon icon-spinner icon-spin" />
-          <i v-else class="icon icon-refresh" />
-          Refresh
-        </button>
+          <i
+            class="icon icon-refresh"
+            aria-hidden="true"
+          />
+          {{ t('suseai.apps.refresh', 'Refresh') }}
+        </RcButton>
       </header>
 
-      <OperatorErrorBanner v-if="operatorError" :operator-error="operatorError" @retry="retryConnection" />
-
-      <Banner v-if="error" color="error" class="mb-20">{{ error }}</Banner>
-
-      <Loading v-if="loading" />
-
-      <template v-else-if="!operatorError">
-        <RepositoryHealthBanner :repositories="repositories" :error="repositoryError" />
-        <!-- ── Summary cards ─────────────────────────────────────────────── -->
-        <section class="summary-grid">
-          <CountBox
-            name="Total Workloads"
-            :count="totalWorkloads"
-            primary-color-var="--sizzle-info"
-            :clickable="true"
-            @click="goTo(PAGE_TYPES.WORKLOADS)"
-          />
-          <CountBox
-            name="Running"
-            :count="runningWorkloads"
-            primary-color-var="--sizzle-success"
-            :clickable="true"
-            @click="goTo(PAGE_TYPES.WORKLOADS)"
-          />
-          <CountBox
-            name="With Issues"
-            :count="issueWorkloads"
-            primary-color-var="--sizzle-error"
-            :clickable="true"
-            @click="goTo(PAGE_TYPES.WORKLOADS)"
-          />
-          <CountBox
-            name="Active Blueprints"
-            :count="activeBlueprintFamilies"
-            primary-color-var="--sizzle-3"
-            :clickable="true"
-            @click="goTo(PAGE_TYPES.BLUEPRINTS)"
-          />
-        </section>
-
-        <!-- ── Two-column lower section ──────────────────────────────────── -->
-        <div class="lower-grid">
-          <!-- Recent Workloads -->
-          <section class="panel">
-            <div class="panel-header">
-              <h3>Recent Workloads</h3>
-              <button class="btn-link" type="button" @click="goTo(PAGE_TYPES.WORKLOADS)">
-                View all <i class="icon icon-chevron-right" />
-              </button>
-            </div>
-
-            <div v-if="!recentWorkloads.length" class="panel-empty">
-              <i class="icon icon-folder-open" />
-              No workloads deployed yet.
-            </div>
-
-            <table v-else class="overview-table">
-              <thead>
-                <tr>
-                  <th>State</th>
-                  <th>Name</th>
-                  <th>Source</th>
-                  <th>Cluster</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="w in recentWorkloads"
-                  :key="`${ w.metadata.namespace }/${ w.metadata.name }`"
-                >
-                  <td>
-                    <BadgeState
-                      :color="phaseBadgeColor(w.status?.phase)"
-                      :icon="phaseBadgeIcon(w.status?.phase)"
-                      :label="w.status?.phase || 'Pending'"
-                    />
-                  </td>
-                  <td class="col-name">{{ w.spec.displayName || w.metadata.name }}</td>
-                  <td class="col-source">{{ workloadSourceLabel(w) }}</td>
-                  <td class="col-cluster">
-                    <ClusterChips
-                      :clusters="w.spec.targetClusters || []"
-                      :cluster-info="clusters"
-                      :show-label="false"
-                      :clickable="false"
-                    />
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </section>
-
-          <!-- Active Blueprints -->
-          <section class="panel">
-            <div class="panel-header">
-              <h3>Active Blueprints</h3>
-              <button class="btn-link" type="button" @click="goTo(PAGE_TYPES.BLUEPRINTS)">
-                View all <i class="icon icon-chevron-right" />
-              </button>
-            </div>
-
-            <div v-if="!activeBlueprintList.length" class="panel-empty">
-              <i class="icon icon-document" />
-              No blueprints defined yet.
-            </div>
-
-            <table v-else class="overview-table">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Latest Version</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="item in activeBlueprintList"
-                  :key="item.family"
-                >
-                  <td class="col-name">{{ item.latest.spec.displayName }}</td>
-                  <td>
-                    <span class="version-chip">v{{ item.latest.spec.version }}</span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </section>
-        </div>
-
-        <!-- ── Quick actions ──────────────────────────────────────────────── -->
-        <section class="quick-actions">
-          <h3>Quick Actions</h3>
-          <div class="action-cards">
-            <button
-              class="action-card"
-              type="button"
-              @click="goTo(PAGE_TYPES.APPS)"
-            >
-              <i class="icon icon-apps icon-2x" />
-              <span>Browse Apps</span>
-            </button>
-            <button
-              class="action-card"
-              type="button"
-              @click="goTo(PAGE_TYPES.BLUEPRINTS)"
-            >
-              <i class="icon icon-document icon-2x" />
-              <span>Manage Blueprints</span>
-            </button>
-            <button
-              class="action-card"
-              type="button"
-              @click="goTo(PAGE_TYPES.WORKLOADS)"
-            >
-              <i class="icon icon-list-flat icon-2x" />
-              <span>View Workloads</span>
-            </button>
+      <OperatorErrorBanner
+        v-if="operatorError"
+        role="alert"
+        :operator-error="operatorError"
+        @retry="refresh()"
+      />
+      <template v-else>
+        <Banner
+          v-if="warnings.length"
+          role="alert"
+          :color="workloads.readAt ? 'warning' : 'error'"
+        >
+          <div
+            v-for="warning in warnings"
+            :key="warning"
+          >
+            {{ warning }}
           </div>
-        </section>
+        </Banner>
+        <RepositoryHealthBanner :repositories="repositories.items" />
+        <Loading v-if="busy && !workloads.readAt && !workloads.error" />
+        <template v-if="workloads.readAt">
+          <div class="summary-grid">
+            <section class="panel">
+              <h2>{{ t('suseai.pages.overview.byPhase', 'Workloads by phase') }}</h2>
+              <div class="distribution">
+                <div
+                  class="donut"
+                  :style="{ background: donut }"
+                >
+                  <div>
+                    <strong>{{ scoped.length }}</strong>
+                    {{ t('suseai.pages.overview.workloads', 'Workloads') }}
+                  </div>
+                </div>
+                <div
+                  ref="legend"
+                  class="legend"
+                >
+                  <button
+                    v-for="d in distribution"
+                    :key="d.phase"
+                    class="choice"
+                    type="button"
+                    :aria-pressed="phase === d.phase"
+                    :data-phase="d.phase"
+                    @click="phase = phase === d.phase ? '' : d.phase"
+                  >
+                    <span>
+                      <i
+                        class="pin"
+                        :style="{ background: `var(--phase-${d.phase})` }"
+                        aria-hidden="true"
+                      />
+                      {{ phaseNames[d.phase] }}
+                    </span>
+                    <strong>{{ d.count }}</strong>
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel">
+              <div class="heading">
+                <h2>{{ view === 'blueprint' ? t('suseai.pages.overview.rollouts', 'Blueprint rollouts') : t('suseai.pages.overview.targets', 'Deployment targets') }}</h2>
+                <div class="switch">
+                  <button
+                    type="button"
+                    class="choice"
+                    data-view="blueprint"
+                    :aria-pressed="view === 'blueprint'"
+                    @click="changeView('blueprint')"
+                  >
+                    {{ t('suseai.pages.overview.blueprint', 'Blueprint') }}
+                  </button>
+                  <button
+                    type="button"
+                    class="choice"
+                    data-view="cluster"
+                    :aria-pressed="view === 'cluster'"
+                    @click="changeView('cluster')"
+                  >
+                    {{ t('suseai.instances.cluster', 'Cluster') }}
+                  </button>
+                </div>
+              </div>
+              <p>
+                {{ view === 'blueprint' ? t('suseai.pages.overview.rolloutHint', 'Running / total by requested version · Excludes direct apps')
+                  : t('suseai.pages.overview.targetHint', 'Running / total per cluster · Includes direct apps') }}
+              </p>
+              <div
+                v-if="groups.length"
+                class="groups"
+              >
+                <button
+                  v-for="group in groups"
+                  :key="group.key"
+                  type="button"
+                  class="choice group"
+                  :title="group.description"
+                  :data-group="group.key"
+                  :aria-pressed="selected === group.key"
+                  @click="selected = selected === group.key ? '' : group.key"
+                >
+                  <span>{{ group.name }}</span>
+                  <span
+                    class="rail"
+                    aria-hidden="true"
+                  >
+                    <span
+                      v-for="p in phases"
+                      v-show="group.counts.has(p)"
+                      :key="p"
+                      :style="{ flex: group.counts.get(p), background: `var(--phase-${p})` }"
+                    />
+                  </span>
+                  <strong>{{ group.counts.get('Running') || 0 }} / {{ group.total }}</strong>
+                  <span class="sr-only">{{ group.description }}</span>
+                </button>
+              </div>
+              <p
+                v-else
+                class="empty"
+              >
+                {{ view === 'blueprint' ? t('suseai.pages.overview.noBlueprints', 'No requested blueprint versions in this selection.')
+                  : t('suseai.pages.overview.noTargets', 'No deployment targets in this selection.') }}
+              </p>
+            </section>
+          </div>
+
+          <section class="panel">
+            <div class="heading">
+              <div>
+                <h2>{{ context ? t('suseai.pages.overview.filtered', 'Filtered workloads') : t('suseai.pages.overview.workloads', 'Workloads') }}</h2>
+                <p role="status">
+                  {{ t('suseai.pages.overview.count', '{visible} of {total} workloads', { visible: String(filtered.length), total: String(rows.length) }) }}
+                  · {{ context || t('suseai.pages.overview.inspect', 'Select a row to inspect its deployment targets') }}
+                  <template v-if="view === 'cluster' && selected">
+                    · {{ t('suseai.pages.overview.overall', 'Badges show the overall workload phase') }}
+                  </template>
+                </p>
+              </div>
+              <RcButton
+                v-if="context"
+                type="button"
+                variant="link"
+                data-testid="clear-filters"
+                @click="reset()"
+              >
+                {{ t('suseai.pages.overview.clear', 'Clear filters') }}
+              </RcButton>
+            </div>
+            <details
+              v-if="rows.length"
+              class="more"
+            >
+              <summary>{{ t('suseai.pages.overview.filters', 'More filters') }}</summary>
+              <div class="filters">
+                <label>
+                  {{ t('suseai.instances.namespace', 'Namespace') }}
+                  <select v-model="namespace">
+                    <option value="">{{ t('suseai.pages.overview.allNamespaces', 'All namespaces') }}</option>
+                    <option
+                      v-for="ns in namespaces"
+                      :key="ns"
+                    >{{ ns }}</option>
+                  </select>
+                </label>
+                <label>
+                  {{ t('suseai.pages.workloads.detail.sourceType', 'Source Type') }}
+                  <select v-model="source">
+                    <option value="">{{ t('suseai.pages.overview.allSources', 'All sources') }}</option>
+                    <option value="Blueprint">{{ t('suseai.pages.overview.blueprint', 'Blueprint') }}</option>
+                    <option value="App">{{ t('suseai.pages.overview.app', 'Direct app') }}</option>
+                  </select>
+                </label>
+                <label v-if="catalogOptions.length">
+                  {{ t('suseai.pages.overview.catalogs', 'Blueprint catalogs') }}
+                  <select v-model="catalog">
+                    <option value="">{{ t('suseai.pages.blueprints.catalog.all', 'All catalogs') }}</option>
+                    <option
+                      v-for="opt in catalogOptions"
+                      :key="opt.id"
+                      :value="opt.id"
+                    >{{ opt.name }}</option>
+                  </select>
+                </label>
+              </div>
+            </details>
+            <OverviewWorkload
+              v-for="row in visible"
+              :key="row.key"
+              :row="row"
+              :cluster-names="clusterNames"
+              :selected-cluster="view === 'cluster' ? selected : ''"
+              :phase-names="phaseNames"
+              :definitions-available="!!blueprints.readAt && !blueprints.error"
+              :can-link="!workloads.error && !clusters.error"
+              :expanded="expanded === row.key"
+              @toggle="expanded = expanded === row.key ? '' : row.key"
+            />
+            <p
+              v-if="!visible.length"
+              class="empty"
+            >
+              {{ rows.length ? t('suseai.pages.overview.noMatch', 'No workloads match these filters.') : t('suseai.pages.overview.empty', 'No workloads have been recorded.') }}
+            </p>
+            <div
+              v-if="pages > 1"
+              class="pagination"
+            >
+              <RcButton
+                type="button"
+                variant="secondary"
+                size="small"
+                :disabled="page === 1"
+                @click="page--"
+              >
+                {{ t('suseai.pages.overview.previous', 'Previous') }}
+              </RcButton>
+              <span role="status">{{ t('suseai.pages.overview.page', 'Page {current} of {pages}', { current: String(page), pages: String(pages) }) }}</span>
+              <RcButton
+                type="button"
+                variant="secondary"
+                size="small"
+                :disabled="page === pages"
+                @click="page++"
+              >
+                {{ t('suseai.pages.overview.next', 'Next') }}
+              </RcButton>
+            </div>
+          </section>
+
+          <footer class="heading">
+            <details class="more">
+              <summary>{{ t('suseai.pages.overview.lastRead', 'Workloads read at {time}', { time: workloads.readAt.toLocaleTimeString() }) }}</summary>
+              <div
+                v-for="item in sources"
+                :key="item.name"
+              >
+                {{ item.name }} · {{ item.readAt?.toLocaleString() || '—' }}
+              </div>
+            </details>
+            <nav :aria-label="t('suseai.pages.overview.actions', 'Quick actions')">
+              <router-link :to="location(PAGE_TYPES.APPS)">{{ t('suseai.apps.title', 'Apps') }}</router-link>
+              <router-link :to="location(PAGE_TYPES.BLUEPRINTS)">{{ t('suseai.pages.overview.blueprints', 'Blueprints') }}</router-link>
+              <router-link :to="location(PAGE_TYPES.WORKLOADS)">{{ t('suseai.pages.overview.workloads', 'Workloads') }}</router-link>
+            </nav>
+          </footer>
+        </template>
       </template>
     </div>
   </main>
 </template>
 
 <style lang="scss" scoped>
-.page-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 24px;
+.overview {
+  --phase-Running: var(--success);
+  --phase-Degraded: var(--warning);
+  --phase-Failed: var(--error);
+  --phase-Pending: var(--info);
+  --phase-Unknown: var(--muted);
+  --phase-Unreported: var(--border);
 
-  h1 { margin: 0; }
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--body-text);
+
+  h1, h2, p { margin: 0; }
+  h2 { font-size: 18px; font-weight: 600; }
+  p, footer { color: var(--link-text-secondary, var(--body-text)); font-size: 14px; }
+  p { margin-top: 4px; }
+  :deep(:focus-visible) { outline: 3px solid var(--active, var(--primary)); outline-offset: 2px; }
 }
 
-// ── Summary cards ──────────────────────────────────────────────────────────────
+header { margin-bottom: 20px; }
+footer { margin: 14px 0; }
+.heading, nav, .filters, .pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.heading { justify-content: space-between; overflow-wrap: anywhere; }
+nav a { text-decoration: underline; }
 .summary-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 16px;
-  margin-bottom: 24px;
-
-  @media (max-width: 900px) {
-    grid-template-columns: repeat(2, 1fr);
-  }
+  grid-template-columns: minmax(360px, .9fr) 1.25fr;
+  gap: 18px;
+  margin: 16px 0 18px;
 }
-
-// ── Lower two-column section ──────────────────────────────────────────────────
-.lower-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-  margin-bottom: 24px;
-
-  @media (max-width: 800px) {
-    grid-template-columns: 1fr;
-  }
-}
-
 .panel {
+  min-width: 0;
   background: var(--body-bg);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 16px;
+  border-radius: var(--border-radius, 8px);
+  padding: 18px 22px;
 }
-
-.panel-header {
+.distribution {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
-
-  h3 { margin: 0; font-size: 15px; font-weight: 600; }
+  justify-content: space-around;
+  gap: 18px;
+  margin-top: 12px;
 }
-
-.panel-empty {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted);
-  font-size: 14px;
-  padding: 20px 0;
-
-  .icon { font-size: 20px; opacity: 0.5; }
-}
-
-.btn-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  background: none;
-  border: none;
-  color: var(--primary);
-  font-size: 13px;
-  cursor: pointer;
-  padding: 0;
-
-  &:hover { text-decoration: underline; }
-}
-
-// ── Overview tables ────────────────────────────────────────────────────────────
-.overview-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-
-  th {
-    text-align: left;
-    padding: 6px 8px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--muted);
-    border-bottom: 1px solid var(--border);
-  }
-
-  td {
-    padding: 8px;
-    border-bottom: 1px solid var(--border);
-    vertical-align: middle;
-  }
-
-  tr:last-child td { border-bottom: none; }
-
-  tr:hover td { background: var(--sortable-table-accent-bg); }
-
-  .col-name   { font-weight: 500; color: var(--body-text); }
-  .col-source { color: var(--muted); font-size: 12px; font-family: monospace; }
-}
-
-.version-chip {
-  display: inline-block;
-  padding: 2px 7px;
-  border-radius: 10px;
-  font-size: 11px;
-  font-weight: 500;
-  background: var(--accent-btn);
-  border: 1px solid var(--border);
-  color: var(--body-text);
-  font-family: monospace;
-}
-
-// ── Quick actions ──────────────────────────────────────────────────────────────
-.quick-actions {
-  h3 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
-}
-
-.action-cards {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.action-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 20px 32px;
-  background: var(--body-bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  cursor: pointer;
-  color: var(--body-text);
-  font-size: 13px;
-  font-weight: 500;
-  transition: border-color 0.15s, background 0.15s;
-
-  .icon { opacity: 0.7; }
-
-  &:hover {
-    border-color: var(--primary);
-    background: var(--sortable-table-accent-bg);
-
-    .icon { opacity: 1; color: var(--primary); }
-  }
-}
-
-// ── Shared ─────────────────────────────────────────────────────────────────────
-.mb-20 { margin-bottom: 20px; }
-.ml-10 { margin-left: 10px; }
-
-.btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 14px;
-  height: 32px;
-  border-radius: 6px;
-  font-weight: 500;
-  font-size: 13px;
-  cursor: pointer;
-  border: 1px solid;
-
-  &.role-secondary {
+.donut {
+  width: 154px;
+  aspect-ratio: 1;
+  flex-shrink: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  > div {
+    display: grid;
+    place-content: center;
     background: var(--body-bg);
-    border-color: var(--border);
-    color: var(--body-text);
-
-    &:disabled { opacity: 0.6; cursor: not-allowed; }
+    border-radius: 50%;
+    width: 76%;
+    aspect-ratio: 1;
+    font-size: 14px;
+    text-align: center;
   }
-
-  .icon-spin { animation: spin 1s linear infinite; }
+  strong { font-size: 32px; line-height: 1.2; }
 }
+.legend { flex: 1; max-width: 260px; }
+.choice {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 34px;
+  padding: 5px 9px;
+  text-align: left;
+  gap: 8px;
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--body-text);
+  cursor: pointer;
+  font: inherit;
+  overflow-wrap: anywhere;
+  &:hover { background: var(--sortable-table-hover-bg); }
+  &[aria-pressed=true] {
+    background: var(--category-active);
+    border-color: var(--active, currentColor);
+    font-weight: 600;
+  }
+}
+.pin { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+.switch {
+  display: flex;
+  .choice { width: auto; border-color: var(--border); padding-inline: 12px; }
+  .choice[aria-pressed=true] { border-color: var(--active, currentColor); }
+  :first-child { border-radius: 5px 0 0 5px; }
+  :last-child { border-radius: 0 5px 5px 0; }
+}
+.groups { margin: 8px -10px 0; max-height: 220px; overflow: auto; padding: 6px; }
+.group {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) 1fr minmax(52px, auto);
+  gap: 14px;
+  padding-block: 10px;
+  strong { white-space: nowrap; text-align: right; }
+}
+.rail { display: flex; gap: 2px; height: 12px; overflow: hidden; border-radius: 3px; }
+.more {
+  margin: 8px 0 12px;
+  summary { width: fit-content; cursor: pointer; min-height: 24px; }
+}
+.filters {
+  margin-top: 8px;
+  label { min-width: 0; }
+  select { display: block; margin-top: 4px; width: 100%; max-width: 260px; }
+}
+.empty { padding: 20px 0; }
+.pagination { justify-content: flex-end; margin-top: 12px; }
 
-@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@media (max-width: 1050px) {
+  .summary-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 680px) {
+  .panel { padding: 14px 12px; }
+  .distribution { gap: 8px; flex-wrap: wrap; }
+  .donut {
+    width: 112px;
+    > div { font-size: 12px; }
+    strong { font-size: 24px; }
+  }
+  .legend { min-width: 130px; }
+  .group { grid-template-columns: 1fr 24% auto; gap: 8px; }
+}
 </style>
