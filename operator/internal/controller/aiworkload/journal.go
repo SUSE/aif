@@ -21,6 +21,9 @@ const (
 	renderDigestLabel = "ai-factory.suse.com/render-digest"
 	workloadUIDLabel  = "ai-factory.suse.com/workload-uid"
 
+	// WorkloadUIDLabel is the label key stamped on HelmOps and Bundles linking them to their owning AIWorkload.
+	WorkloadUIDLabel = workloadUIDLabel
+
 	maxHandledOps = 8
 )
 

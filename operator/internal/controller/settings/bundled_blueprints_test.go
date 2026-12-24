@@ -27,6 +27,7 @@ import (
 	"github.com/SUSE/aif-operator/internal/builtinchart"
 	"github.com/SUSE/aif-operator/internal/catalog"
 	"github.com/SUSE/aif-operator/internal/credentials"
+	"github.com/SUSE/aif-operator/internal/kustomizeoverlay"
 	"sigs.k8s.io/yaml"
 )
 
@@ -121,6 +122,31 @@ func TestBundledBlueprintDependsOnIsValid(t *testing.T) {
 		}
 		if err := blueprintdeps.ValidateComponents(bp.Spec.Components); err != nil {
 			t.Errorf("%s: %v", filepath.Base(path), err)
+		}
+	}
+}
+
+// Bundled Blueprints that configure Kustomize overlays must pass kustomizeoverlay.Validate.
+func TestBundledBlueprintKustomizeIsValid(t *testing.T) {
+	for _, path := range bundledBlueprintFiles(t) {
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", filepath.Base(path), err)
+		}
+		var bp aiplatformv1alpha1.Blueprint
+		if err := yaml.Unmarshal(contents, &bp); err != nil {
+			t.Fatalf("parse %s: %v", filepath.Base(path), err)
+		}
+		if bp.Kind != "Blueprint" {
+			continue
+		}
+		for i, c := range bp.Spec.Components {
+			if c.Kustomize == nil {
+				continue
+			}
+			if err := kustomizeoverlay.Validate(c.Kustomize); err != nil {
+				t.Errorf("%s component %d (%s): invalid kustomize: %v", filepath.Base(path), i, c.ChartName, err)
+			}
 		}
 	}
 }
