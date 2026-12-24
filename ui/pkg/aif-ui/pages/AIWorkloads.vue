@@ -444,11 +444,17 @@ function rollbackDisabledReason(w: AIWorkload): string | undefined {
   return t('suseai.workloads.rollbackDisabled', 'Rollback is disabled for this Blueprint: its upgrades migrate data that older versions can\'t read.');
 }
 
+// The operator leaves a component unchanged when its cluster may run a newer
+// chart than the blueprint pins, until a Retry approves restoring the pin.
+function awaitsRetry(w: AIWorkload): boolean {
+  return (w.status?.conditions || []).some((c) => c.type === 'BundleVersionMismatch' && c.status === 'True' && c.reason === 'UnpinnedChartDeployed');
+}
+
 function canRetry(w: AIWorkload): boolean {
   const op = w.status?.activeOperation;
   const opInFlight = op?.state === 'InProgress';
   if (opInFlight) return false;
-  return w.status?.phase === 'Failed' || w.status?.phase === 'Degraded' || op?.state === 'Failed';
+  return w.status?.phase === 'Failed' || w.status?.phase === 'Degraded' || op?.state === 'Failed' || awaitsRetry(w);
 }
 
 function openRollbackModal(w: AIWorkload) {
