@@ -13,6 +13,15 @@ rules:
       - create
       - get
       - patch
+  # Events on resources in any namespace, such as the AIWorkload controller's
+  # Warning events; matches the generated operator/config/rbac/role.yaml.
+  - apiGroups:
+      - ""
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
   - apiGroups:
       - ""
     resources:
