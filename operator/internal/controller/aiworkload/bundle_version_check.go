@@ -39,70 +39,176 @@ const (
 	conditionTypeBundleVersionMismatch = "BundleVersionMismatch"
 	reasonBundleVersionMissing         = "BundleVersionMissing"
 	reasonNoMissingBundleVersions      = "NoMissingBundleVersions"
+	reasonBundleVersionRepairPending   = "BundleVersionRepairPending"
+	reasonUnpinnedChartDeployed        = "UnpinnedChartDeployed"
 )
 
 // bundleVersionResync runs verifyBundleVersions for workloads whose HelmOps the
 // operator applies itself (FleetBundle). GitOps HelmOps are applied by Fleet
 // from the published repository, so the check, and any condition an earlier
-// strategy left, does not apply to them. It returns how soon to look again.
-func (r *AIWorkloadReconciler) bundleVersionResync(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, keys []HelmOpKey) (time.Duration, error) {
+// strategy left, does not apply to them. A failed read is logged and the check
+// tried again later, so it never keeps the rest of the reconcile from running.
+// It returns how soon to look again.
+func (r *AIWorkloadReconciler) bundleVersionResync(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, keys []HelmOpKey) time.Duration {
 	if w.Spec.DeployStrategy != aiplatformv1alpha1.AIWorkloadDeployFleetBundle {
 		meta.RemoveStatusCondition(&w.Status.Conditions, conditionTypeBundleVersionMismatch)
-		return 0, nil
+		return 0
 	}
-	return r.verifyBundleVersions(ctx, w, keys)
+	wait, err := r.verifyBundleVersions(ctx, w, keys)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "could not check the chart versions of Fleet Bundles; trying again later")
+		return bundleVersionResyncInterval
+	}
+	return wait
 }
 
-// verifyBundleVersions looks for Bundles that Fleet generated without a chart
-// version although their HelmOp resolved one (status.version). Fleet writes
-// such a Bundle when it reconciles a HelmOp with a stale cached status; the
-// agent then installs the newest chart instead of the pinned one, and Fleet
-// keeps that Bundle until the HelmOp changes again.
+// bundleVersion classifies a HelmOp-generated Bundle by its chart version.
+type bundleVersion int
+
+const (
+	// bundleVersionOK: the Bundle carries a version, or there is nothing to judge.
+	bundleVersionOK bundleVersion = iota
+	// bundleVersionMissing: the Bundle lost the pinned version, but no agent has
+	// applied it yet, so regenerating it is a repair.
+	bundleVersionMissing
+	// bundleVersionCatchingUp: Fleet has not regenerated the Bundle since the
+	// HelmOp's forceSyncGeneration changed; a regeneration is under way.
+	bundleVersionCatchingUp
+	// bundleVersionUnpinnedApplied: an agent applied the Bundle without a
+	// version, so the cluster may run a newer chart than the pin and
+	// regenerating the Bundle would downgrade it.
+	bundleVersionUnpinnedApplied
+)
+
+// helmOpBundleVersion reads the HelmOp ns/name of w and the Bundle Fleet
+// generated from it, and classifies the Bundle's chart version. It also
+// returns the HelmOp (nil when absent or owned by another workload) and its
+// pinned version.
+func (r *AIWorkloadReconciler) helmOpBundleVersion(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, ns, name string) (bundleVersion, *unstructured.Unstructured, string, error) {
+	ho, err := r.getHelmOpIn(ctx, ns, name)
+	if err != nil {
+		return bundleVersionOK, nil, "", err
+	}
+	if ho == nil || ho.GetLabels()[workloadUIDLabel] != string(w.UID) {
+		return bundleVersionOK, nil, "", nil // absent, or a HelmOp this workload does not own
+	}
+	pinned, _, _ := unstructured.NestedString(ho.Object, "spec", "helm", "version")
+	if pinned == "" {
+		return bundleVersionOK, ho, "", nil // unpinned by design
+	}
+	b, err := r.getBundle(ctx, ns, name)
+	if err != nil {
+		return bundleVersionOK, ho, pinned, err
+	}
+	if b == nil {
+		return bundleVersionOK, ho, pinned, nil
+	}
+	if _, generated, _ := unstructured.NestedFieldNoCopy(b.Object, "spec", "helmOpOptions"); !generated {
+		return bundleVersionOK, ho, pinned, nil // not a HelmOp-generated Bundle
+	}
+	// Only a missing version is judged. While Fleet applies a version change it
+	// writes the Bundle before the HelmOp status, so a differing version is
+	// usually a change in progress.
+	if got, _, _ := unstructured.NestedString(b.Object, "spec", "helm", "version"); got != "" {
+		return bundleVersionOK, ho, pinned, nil
+	}
+	if forceSyncGeneration(ho) != forceSyncGeneration(b) {
+		return bundleVersionCatchingUp, ho, pinned, nil
+	}
+	applied, err := r.unpinnedChartApplied(ctx, ns, name)
+	if err != nil {
+		return bundleVersionOK, ho, pinned, err
+	}
+	if applied {
+		return bundleVersionUnpinnedApplied, ho, pinned, nil
+	}
+	return bundleVersionMissing, ho, pinned, nil
+}
+
+// unpinnedChartApplied reports whether an agent applied a deployment of the
+// Bundle ns/name that carried no chart version.
+func (r *AIWorkloadReconciler) unpinnedChartApplied(ctx context.Context, ns, name string) (bool, error) {
+	bds, err := r.listBundleDeployments(ctx, ns, name)
+	if err != nil {
+		return false, err
+	}
+	for i := range bds {
+		desired, _, _ := unstructured.NestedString(bds[i].Object, "spec", "deploymentID")
+		applied, _, _ := unstructured.NestedString(bds[i].Object, "status", "appliedDeploymentID")
+		version, _, _ := unstructured.NestedString(bds[i].Object, "spec", "options", "helm", "version")
+		if desired != "" && applied == desired && version == "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func forceSyncGeneration(u *unstructured.Unstructured) int64 {
+	g, _, _ := unstructured.NestedInt64(u.Object, "spec", "forceSyncGeneration")
+	return g
+}
+
+// holdHelmOp reports whether the operator must leave the HelmOp ns/name as it
+// is: an agent applied its Bundle without a chart version, and any change to
+// the HelmOp would make Fleet regenerate the Bundle with the pin, downgrading
+// the chart. A Retry approves the downgrade: once the workload's retry epoch
+// is past the HelmOp's forceSyncGeneration, the HelmOp is applied again.
+func (r *AIWorkloadReconciler) holdHelmOp(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, ns, name string, epoch int64) (bool, error) {
+	state, ho, _, err := r.helmOpBundleVersion(ctx, w, ns, name)
+	if err != nil || state != bundleVersionUnpinnedApplied {
+		return false, err
+	}
+	return epoch <= forceSyncGeneration(ho), nil
+}
+
+// verifyBundleVersions looks for Bundles that Fleet generated without the
+// chart version their HelmOp pins. Fleet writes such a Bundle when it
+// reconciles a HelmOp with a stale cached status; the agent then installs the
+// newest chart instead of the pinned one, and Fleet keeps that Bundle until
+// the HelmOp changes again.
 //
-// Only a missing version is acted on. While Fleet applies a version change it
-// writes the Bundle before the HelmOp status, so the two briefly differ; asking
-// Fleet to reconcile then could make it copy the old status back into the
-// Bundle.
+// Before an agent has applied such a Bundle, the operator repairs it: it
+// changes an annotation on the HelmOp, which makes Fleet reconcile the HelmOp
+// and regenerate the Bundle, while the HelmOp spec and generation stay
+// untouched. Attempts are spaced by bundleVersionResyncInterval and bounded
+// per HelmOp generation; while they run the BundleVersionMismatch condition
+// reports the repair as pending, and once spent it and a Warning event report
+// the affected Bundles.
 //
-// To repair a Bundle it changes an annotation on the HelmOp: Fleet reconciles
-// HelmOps on annotation changes and regenerates the Bundle from the current
-// status, while the HelmOp spec and generation stay untouched. Attempts are
-// spaced by bundleVersionResyncInterval and bounded per HelmOp generation;
-// once spent, the BundleVersionMismatch condition and a Warning event report
-// the affected Bundles. It returns how soon to look again (0: no need).
+// Once an agent has applied it, the cluster may run a newer chart than the
+// pin and a repair would downgrade it, so nothing is changed (see holdHelmOp)
+// and the condition and a Warning event ask for a Retry to approve it.
+// It returns how soon to look again (0: no need).
 func (r *AIWorkloadReconciler) verifyBundleVersions(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, keys []HelmOpKey) (time.Duration, error) {
 	now := r.clock()
+	epoch := r.retryEpochValue(w)
 	var wait time.Duration
-	var stuck []string
+	var stuck, held []string
 	for _, k := range keys {
-		ho, err := r.getHelmOpIn(ctx, k.Namespace, k.Name)
+		state, ho, pinned, err := r.helmOpBundleVersion(ctx, w, k.Namespace, k.Name)
 		if err != nil {
 			return 0, err
 		}
-		if ho == nil || ho.GetLabels()[workloadUIDLabel] != string(w.UID) {
-			continue // absent, or a HelmOp this workload does not own
-		}
-		want, _, _ := unstructured.NestedString(ho.Object, "status", "version")
-		if want == "" {
-			continue // Fleet has not resolved a version yet
-		}
-		b, err := r.getBundle(ctx, k.Namespace, k.Name)
-		if err != nil {
-			return 0, err
-		}
-		if b == nil {
+		ref := fmt.Sprintf("%s/%s (pinned %q)", k.Namespace, k.Name, pinned)
+		switch state {
+		case bundleVersionOK:
 			continue
-		}
-		if _, generated, _ := unstructured.NestedFieldNoCopy(b.Object, "spec", "helmOpOptions"); !generated {
-			continue // not a HelmOp-generated Bundle
-		}
-		if got, _, _ := unstructured.NestedString(b.Object, "spec", "helm", "version"); got != "" {
+		case bundleVersionCatchingUp:
+			wait = shorterWait(wait, bundleVersionResyncInterval)
+			continue
+		case bundleVersionUnpinnedApplied:
+			if epoch > forceSyncGeneration(ho) {
+				// Approved by a Retry; the HelmOp is applied again this pass.
+				wait = shorterWait(wait, bundleVersionResyncInterval)
+			} else {
+				held = append(held, ref)
+			}
 			continue
 		}
 
 		attempt, last := resyncState(ho)
 		if attempt >= maxBundleVersionResyncs {
-			stuck = append(stuck, fmt.Sprintf("%s/%s (expected %q)", k.Namespace, k.Name, want))
+			stuck = append(stuck, ref)
 			continue
 		}
 		if attempt > 0 {
@@ -116,21 +222,41 @@ func (r *AIWorkloadReconciler) verifyBundleVersions(ctx context.Context, w *aipl
 			return 0, err
 		}
 		log.FromContext(ctx).Info("Fleet Bundle has no chart version; asking Fleet to regenerate it",
-			"namespace", k.Namespace, "name", k.Name, "helmOpVersion", want, "attempt", attempt+1)
+			"namespace", k.Namespace, "name", k.Name, "pinnedVersion", pinned, "attempt", attempt+1)
 		wait = shorterWait(wait, bundleVersionResyncInterval)
 	}
 
-	switch {
-	case len(stuck) > 0:
-		msg := truncateForCondition(fmt.Sprintf(
-			"Fleet left these Bundles without a chart version after %d attempts to regenerate them: %s. "+
-				"The agent may have installed a newer chart than the blueprint pins.",
-			maxBundleVersionResyncs, strings.Join(stuck, "; ")))
-		if c := meta.FindStatusCondition(w.Status.Conditions, conditionTypeBundleVersionMismatch); c == nil || c.Status != metav1.ConditionTrue || c.Message != msg {
-			r.event(w, corev1.EventTypeWarning, reasonBundleVersionMissing, "%s", msg)
+	var msgs []string
+	reason := ""
+	if len(held) > 0 {
+		reason = reasonUnpinnedChartDeployed
+		msgs = append(msgs, fmt.Sprintf(
+			"The agent installed these components from Fleet Bundles without a chart version: %s. "+
+				"The cluster may run a newer chart than the blueprint pins, and restoring the pin is a downgrade, "+
+				"so the operator leaves these components unchanged, including changes made to them. "+
+				"Retry the workload to restore the pinned versions.",
+			strings.Join(held, "; ")))
+	}
+	if len(stuck) > 0 {
+		if reason == "" {
+			reason = reasonBundleVersionMissing
 		}
-		setCondition(&w.Status.Conditions, conditionTypeBundleVersionMismatch, metav1.ConditionTrue, reasonBundleVersionMissing, msg, w.Generation)
-	case wait == 0:
+		msgs = append(msgs, fmt.Sprintf(
+			"Fleet left these Bundles without a chart version after %d attempts to regenerate them: %s. "+
+				"The agent may install a newer chart than the blueprint pins.",
+			maxBundleVersionResyncs, strings.Join(stuck, "; ")))
+	}
+	switch {
+	case reason != "":
+		msg := truncateForCondition(strings.Join(msgs, " "))
+		if c := meta.FindStatusCondition(w.Status.Conditions, conditionTypeBundleVersionMismatch); c == nil || c.Status != metav1.ConditionTrue || c.Message != msg {
+			r.event(w, corev1.EventTypeWarning, reason, "%s", msg)
+		}
+		setCondition(&w.Status.Conditions, conditionTypeBundleVersionMismatch, metav1.ConditionTrue, reason, msg, w.Generation)
+	case wait > 0:
+		setCondition(&w.Status.Conditions, conditionTypeBundleVersionMismatch, metav1.ConditionTrue, reasonBundleVersionRepairPending,
+			"Fleet is regenerating Bundles of this workload that are missing their chart version.", w.Generation)
+	default:
 		setCondition(&w.Status.Conditions, conditionTypeBundleVersionMismatch, metav1.ConditionFalse, reasonNoMissingBundleVersions,
 			"No Fleet Bundle of this workload is missing its chart version.", w.Generation)
 	}

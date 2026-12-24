@@ -284,10 +284,7 @@ func (r *AIWorkloadReconciler) reconcileBlueprintStatus(ctx context.Context, w *
 		return ctrl.Result{}, false, err
 	}
 	// Repair Bundles Fleet generated without a chart version (see verifyBundleVersions).
-	versionResync, err := r.bundleVersionResync(ctx, w, keys)
-	if err != nil {
-		return ctrl.Result{}, false, err
-	}
+	versionResync := r.bundleVersionResync(ctx, w, keys)
 	// Prune baselines to match current desired HelmOp UIDs.
 	desiredUIDs := r.collectDesiredHelmOpUIDs(ctx, keys)
 	w.Status.RenderBaselines = pruneRenderBaselines(w.Status.RenderBaselines, desiredUIDs)
@@ -893,6 +890,18 @@ func (r *AIWorkloadReconciler) ensureBlueprintHelmOp(
 		}
 		if repoInfo.ClientSecret != "" {
 			_ = unstructured.SetNestedField(ho.Object, repoInfo.ClientSecret, "spec", "helmSecretName")
+		}
+
+		// Leave the HelmOp unchanged while its cluster may run a newer chart than
+		// the pin and applying it would downgrade that chart (see holdHelmOp).
+		held, err := r.holdHelmOp(ctx, w, pair.ns, bundleName, epoch)
+		if err != nil {
+			return "", fmt.Errorf("check HelmOp %s/%s for an unpinned chart: %w", pair.ns, bundleName, err)
+		}
+		if held {
+			log.FromContext(ctx).Info("Leaving HelmOp unchanged: an unpinned chart was installed and applying it would downgrade the chart",
+				"namespace", pair.ns, "name", bundleName)
+			continue
 		}
 
 		if err := r.Patch(ctx, ho, client.Apply,
