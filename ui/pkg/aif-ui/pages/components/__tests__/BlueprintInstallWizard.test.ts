@@ -364,7 +364,7 @@ describe('Inference Endpoint telemetry', () => {
   const ready = { metrics: 'ready', traces: 'ready', endpoint: 'gateway.obs.svc:4317' } as const;
   const missing = { metrics: 'missing', traces: 'missing' } as const;
   const active = [
-    { componentName: 'vllm', values: { aifTelemetry: { metrics: true }, routerSpec: { otel: { endpoint: ready.endpoint } } } },
+    { componentName: 'vllm-stack', values: { aifTelemetry: { metrics: true }, routerSpec: { otel: { endpoint: ready.endpoint } } } },
     { componentName: 'litellm', values: { proxy_config: { litellm_settings: {
       callbacks: ['detect_prompt_injection', 'prometheus'], require_auth_for_metrics_endpoint: true,
       prometheus_metrics_config: [{
@@ -450,7 +450,7 @@ describe('Inference Endpoint telemetry', () => {
     await button(wrapper, 'Install').trigger('click');
     await flushPromises();
     expect(vi.mocked(createAIWorkload).mock.calls[0][2].componentValues).toEqual([
-      { componentName: 'vllm', values: { aifTelemetry: { metrics: true } } }, active[1],
+      { componentName: 'vllm-stack', values: { aifTelemetry: { metrics: true } } }, active[1],
     ]);
   });
 
@@ -470,7 +470,7 @@ describe('Inference Endpoint telemetry', () => {
     await button(wrapper, 'Install').trigger('click');
     await flushPromises();
     expect(vi.mocked(createAIWorkload).mock.calls[0][2].componentValues).toEqual([
-      { componentName: 'vllm', values: { routerSpec: { otel: { endpoint: ready.endpoint } } } },
+      { componentName: 'vllm-stack', values: { routerSpec: { otel: { endpoint: ready.endpoint } } } },
     ]);
   });
 
@@ -496,9 +496,23 @@ describe('Inference Endpoint telemetry', () => {
     expect(vi.mocked(updateAIWorkload).mock.calls[1][2].componentValues).toBeUndefined();
   });
 
+  it.each([
+    ['vllm', '0.1.10'],
+    ['vllm-stack', '0.1.13'],
+    ['litellm', '1.81.13'],
+  ])('skips discovery for an incompatible chart %s %s', async (chartName, chartVersion) => {
+    const bp = bundled();
+    const index = chartName === 'litellm' ? 1 : 0;
+    Object.assign(bp.spec.components[index], { chartName, chartVersion });
+    vi.mocked(getBlueprint).mockResolvedValue(bp);
+    const wrapper = await review();
+    expect(wrapper.find('.target-telemetry').exists()).toBe(false);
+    expect(discovery.discoverTelemetry).not.toHaveBeenCalled();
+  });
+
   it('ignores foreign profiles rather than accepting arbitrary Helm patches', async () => {
     const bp = bundled();
-    bp.metadata.annotations = { 'ai-factory.suse.com/telemetry': '{"version":1,"metrics":{"vllm":{"extraObjects":[]}}}' };
+    bp.metadata.annotations = { 'ai-factory.suse.com/telemetry': '{"version":1,"metrics":{"vllm-stack":{"extraObjects":[]}}}' };
     vi.mocked(getBlueprint).mockResolvedValue(bp);
     const wrapper = await review();
     expect(wrapper.find('.target-telemetry').exists()).toBe(false);

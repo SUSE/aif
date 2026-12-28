@@ -19,6 +19,38 @@ tests:
           path: spec.components
           count: 2
       - equal:
+          path: spec.rollback
+          value: Disabled
+      - equal:
+          path: spec.components[0].chartName
+          value: vllm-stack
+      - equal:
+          path: spec.components[0].chartVersion
+          value: 0.1.14
+      - equal:
+          path: spec.components[0].values.servingEngineSpec.modelSpec[0].tag
+          value: 0.34.0-nvidia-3.1
+      - equal:
+          path: spec.components[0].values.routerSpec.startupProbe.failureThreshold
+          value: 30
+      - equal:
+          path: spec.components[1].chartVersion
+          value: 1.106.4
+      - equal:
+          path: spec.components[1].dependsOn
+          value: [vllm-stack]
+      - equal:
+          path: spec.components[1].values.image.tag
+          value: v1.106.4
+      - equal:
+          path: spec.components[1].values.postgresql.persistence.storageClassName
+          value: ""
+      - notExists:
+          path: spec.components[1].values.postgresql.auth.postgresPassword
+      - equal:
+          path: spec.components[1].values.proxy_config.model_list[0].litellm_params.api_base
+          value: http://vllm-stack-router-service:80/v1
+      - equal:
           path: spec.components[0].values.aifTelemetry.metrics
           value: false
       - equal:

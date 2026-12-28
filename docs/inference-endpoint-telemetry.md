@@ -1,10 +1,25 @@
 # SUSE Inference Endpoint 1.1.0 telemetry
 
 The [bundled Blueprint](../charts/aif-operator/files/blueprints/inference-endpoint-litellm-vllm-1.1.0.yaml)
-uses the same two chart versions as 1.0.1. With no overrides it installs no
+uses `vllm-stack` 0.1.14 and LiteLLM 1.106.4, the same chart versions as
+Inference Endpoint 1.0.2. With no overrides it installs no
 monitors and sends no router traces. A destination can provide metrics,
 router traces, both, or neither. The workload never installs a collector
 or backend. The shared receiver owns the export credentials.
+
+## Upgrading an existing workload
+
+Back up the PostgreSQL volume `data-litellm-postgresql-0` and retain the
+matching credentials before upgrading. Rollback is disabled because LiteLLM
+can migrate the database schema. LiteLLM depends on `vllm-stack` and starts
+after it. The router Service and model cache names carry over from 1.0.2.
+
+For upgrades from 1.0.1, move overrides and dependency references from
+`vllm` to `vllm-stack`. The renamed release creates a new model cache PVC
+and downloads the weights again. Once the new router is ready, point
+clients and any models saved through the LiteLLM API or UI at
+`http://vllm-stack-router-service:80/v1`. The bundled model already uses
+that address. Keep `vllm` as the product label on engine metrics.
 
 ## Choosing a destination in Rancher
 
@@ -60,7 +75,7 @@ label on a user-supplied Blueprint does not establish provenance.
    incompatible endpoints. Leave unavailable or ambiguous signals off.
 3. Merge selected patches into the corresponding `{componentName, values}`
    entries. Preserve unrelated settings. Lists replace existing lists, so
-   check custom callbacks and `vllm.extraObjects` for conflicts first. The
+   check custom callbacks and `vllm-stack.extraObjects` for conflicts first. The
    stock callback list retains `detect_prompt_injection`. Never overwrite a
    customized list silently.
 4. To turn a signal off, restore the prior values at its managed paths or
@@ -69,15 +84,15 @@ label on a user-supplied Blueprint does not establish provenance.
 
 ## Metrics prerequisites
 
-The vLLM chart renders both ServiceMonitors from its bundled `extraObjects`
+The `vllm-stack` chart renders both ServiceMonitors from its bundled `extraObjects`
 only when `aifTelemetry.metrics` is true. Both use the release namespace,
 interval `15s` and label `observability.suse.com/agent: scrape`. Neither
 changes Deployment selectors. The LiteLLM chart's own monitor stays off.
 
 | Monitor with default releases | Service selection | Named port and path |
 |---|---|---|
-| `vllm-aif-engines` | `app.kubernetes.io/instance=vllm` and `app.kubernetes.io/component=serving-engine` | `service-port` (80 to 8000), `/metrics` |
-| `vllm-aif-litellm` | Service `litellm`, both `app.kubernetes.io/name` and `app.kubernetes.io/instance` equal to `litellm` | `http` (4000), `/metrics/` |
+| `vllm-stack-aif-engines` | `app.kubernetes.io/instance=vllm-stack` and `app.kubernetes.io/component=serving-engine` | `service-port` (80 to 8000), `/metrics` |
+| `vllm-stack-aif-litellm` | Service `litellm`, both `app.kubernetes.io/name` and `app.kubernetes.io/instance` equal to `litellm` | `http` (4000), `/metrics/` |
 
 Require the `monitoring.coreos.com/v1` ServiceMonitor CRD, a single scraper
 that selects these monitors and a trusted application namespace. A gateway
@@ -98,7 +113,7 @@ credential delivery. Never fall back to anonymous scraping. Do not enable
 auto-discovery of other Services with this credential.
 
 **Validate the pinned chart and image before automatic activation.**
-The chart is version `1.81.13`. Its appVersion differs from the Blueprint image override `v1.81.13`.
+The Blueprint sets the LiteLLM image to `registry.suse.com/ai/containers/litellm:v1.106.4`.
 Confirm the exact Service name, labels, port, protected endpoint and simultaneous
 guardrail and Prometheus callbacks. Keep metrics off if those assumptions fail.
 A different release name, namespace or service layout requires a matching
@@ -130,9 +145,8 @@ actual labels after any image change. A metric name filter alone cannot
 remove client IPs, user, team or API key metadata.
 
 Count model attempts with `litellm_deployment_total_requests_total` at
-the scrape endpoint, filtered to the model. The pinned proxy can increment
-`litellm_proxy_total_requests_metric_total` twice for a single successful
-chat request. Compare the attempt count with `vllm:request_success_total`
+the scrape endpoint, filtered to the model. Proxy request counters can
+include other routes. Compare the attempt count with `vllm:request_success_total`
 for successful engine requests. Retries and fallback can change their ratio.
 Check names in the destination before writing queries. The OTLP path can
 normalize the first counter to `litellm_deployment_requests_total`.
@@ -151,8 +165,8 @@ chart render. A mismatched chart version fails the corresponding check.
 
 ```sh
 helm unittest charts/aif-operator
-VLLM_CHART=/path/to/vllm-0.1.10.tgz \
-LITELLM_CHART=/path/to/litellm-1.81.13.tgz \
+VLLM_CHART=/path/to/vllm-stack-0.1.14.tgz \
+LITELLM_CHART=/path/to/litellm-1.106.4.tgz \
 python3 charts/aif-operator/tests/test_inference_telemetry.py
 ```
 

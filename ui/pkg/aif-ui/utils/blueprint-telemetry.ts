@@ -5,6 +5,7 @@ import { componentOverride, deepMergeValues, isComponentEnabled } from './bluepr
 import type { TelemetryTarget } from '../services/telemetry-discovery';
 
 const annotation = 'ai-factory.suse.com/telemetry';
+const engineChart = 'vllm-stack';
 const callbacks = ['detect_prompt_injection', 'prometheus'];
 const prometheusMetrics = [{
   group: 'inference',
@@ -23,14 +24,14 @@ const prometheusMetrics = [{
 const profile = {
   version: 1,
   metrics: {
-    vllm: { aifTelemetry: { metrics: true } },
+    [engineChart]: { aifTelemetry: { metrics: true } },
     litellm: {
       proxy_config: {
         litellm_settings: { callbacks, require_auth_for_metrics_endpoint: true, prometheus_metrics_config: prometheusMetrics },
       },
     },
   },
-  traces: { vllm: { routerSpec: { otel: { endpoint: '${OTLP_GRPC_ENDPOINT}' } } } },
+  traces: { [engineChart]: { routerSpec: { otel: { endpoint: '${OTLP_GRPC_ENDPOINT}' } } } },
 };
 
 export function supportsTelemetry(bp: Blueprint | null): boolean {
@@ -38,8 +39,8 @@ export function supportsTelemetry(bp: Blueprint | null): boolean {
       bp.metadata.labels?.[BLUEPRINT_SOURCE_LABEL] !== BLUEPRINT_SOURCE_BUNDLED ||
       bp.metadata.labels['ai-factory.suse.com/catalog'] !== 'suse-default' || bp.spec.source !== 'SUSE' ||
       bp.spec.components.length !== 2 || bp.spec.components.some((c) => c.targetNamespace || c.releaseName || c.valuesFrom?.length) ||
-      !bp.spec.components.some((c) => c.chartName === 'vllm' && c.chartVersion === '0.1.10' && c.chartRepo === 'application-collection') ||
-      !bp.spec.components.some((c) => c.chartName === 'litellm' && c.chartVersion === '1.81.13' && c.chartRepo === 'suse-ai-registry')) return false;
+      !bp.spec.components.some((c) => c.chartName === engineChart && c.chartVersion === '0.1.14' && c.chartRepo === 'application-collection') ||
+      !bp.spec.components.some((c) => c.chartName === 'litellm' && c.chartVersion === '1.106.4' && c.chartRepo === 'suse-ai-registry')) return false;
   try {
     return isEqual(JSON.parse(bp.metadata.annotations?.[annotation] || 'null'), profile);
   } catch {
@@ -65,11 +66,11 @@ export interface TelemetryPlan {
 }
 
 export function telemetryPlan(choice: TelemetryChoice, values: ComponentValueOverride[]): TelemetryPlan {
-  const vllm = componentOverride(values, 'vllm');
+  const vllm = componentOverride(values, engineChart);
   const proxy = componentOverride(values, 'litellm');
   const settings = proxy?.proxy_config?.litellm_settings;
   const current = vllm?.routerSpec?.otel?.endpoint || '';
-  const enabled = isComponentEnabled(values, 'vllm');
+  const enabled = isComponentEnabled(values, engineChart);
   const router = enabled && vllm?.routerSpec?.enableRouter !== false;
   const both = enabled && isComponentEnabled(values, 'litellm');
   const existing = vllm?.aifTelemetry?.metrics === true;
@@ -105,7 +106,7 @@ export function applyTelemetry(values: ComponentValueOverride[], choice: Telemet
   const plan = telemetryPlan(choice, values);
   if (!plan.valid) throw new Error('Review the observability settings before installing.');
   const result = cloneDeep(values);
-  const vllm = componentOverride(result, 'vllm');
+  const vllm = componentOverride(result, engineChart);
   const proxy = componentOverride(result, 'litellm');
   const litellm = proxy?.proxy_config?.litellm_settings;
   if (vllm?.aifTelemetry?.metrics === true && !plan.metrics) {
@@ -134,12 +135,12 @@ export function applyTelemetry(values: ComponentValueOverride[], choice: Telemet
     entry.values = deepMergeValues(entry.values || {}, cloneDeep(patch));
   };
   if (plan.metrics) {
-    merge('vllm', profile.metrics.vllm);
+    merge(engineChart, profile.metrics[engineChart]);
     merge('litellm', profile.metrics.litellm);
   }
-  if (plan.endpoint) merge('vllm', { routerSpec: { otel: { endpoint: plan.endpoint } } });
+  if (plan.endpoint) merge(engineChart, { routerSpec: { otel: { endpoint: plan.endpoint } } });
   return result.filter((entry) => {
-    if (entry.componentName !== 'vllm' && entry.componentName !== 'litellm') return true;
+    if (entry.componentName !== engineChart && entry.componentName !== 'litellm') return true;
     if (entry.values && !Object.keys(entry.values).length) delete entry.values;
     return Object.keys(entry).length > 1;
   });

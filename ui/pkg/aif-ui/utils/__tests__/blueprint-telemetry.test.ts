@@ -10,7 +10,7 @@ const auto: TelemetryChoice = {
 describe('Inference Endpoint Helm overrides', () => {
   it('round-trips the managed fields while preserving user values and advanced options', () => {
     const values: ComponentValueOverride[] = [
-      { componentName: 'vllm', dependsOn: [], values: { routerSpec: { replicaCount: 2 } } },
+      { componentName: 'vllm-stack', dependsOn: [], values: { routerSpec: { replicaCount: 2 } } },
       { componentName: 'litellm', values: { proxy_config: { litellm_settings: { drop_params: true } } } },
     ];
     const original = structuredClone(values);
@@ -24,14 +24,14 @@ describe('Inference Endpoint Helm overrides', () => {
   it('never enables an unconfirmed protected scrape in automatic mode', () => {
     const choice = { ...auto, result: { traces: 'ready' as const, endpoint: auto.result?.endpoint, metrics: 'confirm' as const } };
     expect(applyTelemetry([], choice)).toEqual([
-      { componentName: 'vllm', values: { routerSpec: { otel: { endpoint: choice.result.endpoint } } } },
+      { componentName: 'vllm-stack', values: { routerSpec: { otel: { endpoint: choice.result.endpoint } } } },
     ]);
   });
 
   it('requires both components for metrics and an enabled router for traces', () => {
     expect(telemetryPlan(auto, [{ componentName: 'litellm', enabled: false }])).toMatchObject({ metrics: false, endpoint: auto.result?.endpoint });
-    expect(telemetryPlan(auto, [{ componentName: 'vllm', enabled: false }])).toMatchObject({ metrics: false, endpoint: '' });
-    expect(telemetryPlan(auto, [{ componentName: 'vllm', values: { routerSpec: { enableRouter: false } } }]))
+    expect(telemetryPlan(auto, [{ componentName: 'vllm-stack', enabled: false }])).toMatchObject({ metrics: false, endpoint: '' });
+    expect(telemetryPlan(auto, [{ componentName: 'vllm-stack', values: { routerSpec: { enableRouter: false } } }]))
       .toMatchObject({ metrics: true, endpoint: '' });
   });
 
@@ -40,9 +40,9 @@ describe('Inference Endpoint Helm overrides', () => {
     { componentName: 'litellm', values: { proxy_config: { litellm_settings: { prometheus_metrics_config: [] } } } },
     { componentName: 'litellm', values: { proxy_config: { litellm_settings: { require_auth_for_metrics_endpoint: false } } } },
     { componentName: 'litellm', values: { serviceMonitor: { enabled: true } } },
-    { componentName: 'vllm', values: { extraObjects: [] } },
-    { componentName: 'vllm', values: { routerSpec: { otel: { endpoint: 'manual.obs.svc:4317' } } } },
-    { componentName: 'vllm', values: { routerSpec: { otel: { secure: true } } } },
+    { componentName: 'vllm-stack', values: { extraObjects: [] } },
+    { componentName: 'vllm-stack', values: { routerSpec: { otel: { endpoint: 'manual.obs.svc:4317' } } } },
+    { componentName: 'vllm-stack', values: { routerSpec: { otel: { secure: true } } } },
   ])('reports a conflict for custom $componentName settings instead of overwriting them', (override) => {
     expect(telemetryPlan(auto, [override])).toMatchObject({ conflict: true, valid: false });
     expect(() => applyTelemetry([override], auto)).toThrow();

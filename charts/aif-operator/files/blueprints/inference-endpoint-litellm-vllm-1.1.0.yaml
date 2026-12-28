@@ -6,7 +6,7 @@
 # This Blueprint stitches two Helm charts into one production-ready inference
 # stack:
 #
-#   1. vllm  (vLLM production-stack)  -> hosts the actual model(s) on GPUs and
+#   1. vllm-stack (vLLM production-stack) -> hosts the actual model(s) on GPUs and
 #                                        exposes an OpenAI-compatible "router".
 #   2. litellm                        -> the single, governed front door. Every
 #                                        client talks to LiteLLM; LiteLLM decides
@@ -41,7 +41,7 @@ metadata:
       {
         "version": 1,
         "metrics": {
-          "vllm": {"aifTelemetry": {"metrics": true}},
+          "vllm-stack": {"aifTelemetry": {"metrics": true}},
           "litellm": {
             "proxy_config": {
               "litellm_settings": {
@@ -67,13 +67,14 @@ metadata:
           }
         },
         "traces": {
-          "vllm": {"routerSpec": {"otel": {"endpoint": "${OTLP_GRPC_ENDPOINT}"}}}
+          "vllm-stack": {"routerSpec": {"otel": {"endpoint": "${OTLP_GRPC_ENDPOINT}"}}}
         }
       }
 spec:
   displayName: SUSE Inference Endpoint
   source: SUSE
   version: 1.1.0
+  rollback: Disabled
   description: |-
     Turnkey production inference LLM gateway that fronts one or more vLLM
     model backends behind a single OpenAI-compatible API, adding
@@ -112,22 +113,42 @@ spec:
          --namespace <your-namespace> \
          --from-literal=HF_TOKEN="hf_xxxxxxxxxxxxxxxxxxxxxxxx"
 
-    Verify both exist before applying:
-       kubectl get secret litellm-credentials huggingface-token -n <your-namespace>
+    3) Default StorageClass
+       A default StorageClass (e.g. Longhorn, local-path, AWS gp3) is
+       necessary on the cluster to dynamically provision persistent volumes
+       for model weights cache (vLLM) and database storage (LiteLLM PostgreSQL).
+       Verify a default StorageClass exists before applying:
+         kubectl get storageclass
+
+    Verify prerequisites exist before applying:
+       kubectl get secret litellm-credentials -n <your-namespace>
+       kubectl get storageclass
+
+    UPGRADING:
+    Back up the LiteLLM PostgreSQL PVC (data-litellm-postgresql-0) and retain
+    the existing credentials before upgrading. Rollback is disabled because
+    the database migration can be irreversible. Restore the snapshot and
+    matching credentials if recovery is necessary. Reinstalling into the same
+    namespace can reuse this volume with a different Secret.
+
+    Version 1.1.0 uses the same charts and Service names as 1.0.2. For upgrades
+    from 1.0.1, review these changes before proceeding:
+    * Move component overrides from vllm to vllm-stack and update references
+      in dependsOn. A new model cache PVC is created and weights download again.
+      New volumes use the default StorageClass. To override it for PostgreSQL,
+      set postgresql.persistence.storageClassName in the litellm component.
+    * After the new router is ready, update clients and models stored via the
+      LiteLLM UI or API from vllm-router-service to
+      http://vllm-stack-router-service:80/v1. The bundled model already uses it.
   components:
 
     # =========================================================================
     # COMPONENT 1: vLLM production-stack (serving engine + router)
     # =========================================================================
-    - chartName: vllm
+    - chartName: vllm-stack
       chartRepo: application-collection
-      chartVersion: 0.1.10
+      chartVersion: 0.1.14
       values:
-        global:
-          imageRegistry: ""
-          imagePullSecrets:
-            - application-collection
-
         # The vLLM chart renders extraObjects with tpl. Keep both monitors in
         # the same release so a single switch removes all managed scrape jobs.
         aifTelemetry:
@@ -227,7 +248,7 @@ spec:
             - name: llama-3-2-1b             # k8s-safe name for the deployment
               registry: "dp.apps.rancher.io"
               repository: "containers/vllm-openai"
-              tag: "0.19.0-5.29"
+              tag: "0.34.0-nvidia-3.1"
               imagePullPolicy: "IfNotPresent"
               # The HuggingFace model id. This exact string is what clients/
               # LiteLLM must reference as the model name. 1B fits a T4 with room
@@ -239,13 +260,9 @@ spec:
               requestMemory: "4Gi"
               requestGPU: 1
               # Persist downloaded weights so pod restarts don't re-download.
+              # storageClass is omitted so Kubernetes assigns the cluster default StorageClass.
               pvcStorage: "20Gi"
               pvcAccessMode: ["ReadWriteOnce"]
-              # StorageClass for the model-cache PVC. Leave "" to use the
-              # cluster default StorageClass; set explicitly (e.g. "local-path")
-              # if your cluster has no default. A PVC with no class on a cluster
-              # without a default will hang in Pending ("unbound immediate PVC").
-              storageClass: "local-path"
               vllmConfig:
                 # T4 is Turing (compute 7.5) -> NO bfloat16. Use fp16 ("half").
                 dtype: "half"
@@ -263,37 +280,25 @@ spec:
 
         # ---------------------------------------------------------------------
         # Router: OpenAI-compatible entry point in front of all serving engines.
-        # In-cluster DNS (same namespace):  http://vllm-router-service:80/v1
+        # In-cluster DNS (same namespace):  http://vllm-stack-router-service:80/v1
         # Keep this ClusterIP-only: LiteLLM is the public front door, not this.
         # ---------------------------------------------------------------------
         routerSpec:
-          enableRouter: true
           otel:
             endpoint: ""
             serviceName: vllm-router
             secure: false
-          replicaCount: 1
-          routingLogic: roundrobin
-          serviceDiscovery: k8s
-          k8sServiceDiscoveryType: pod-ip
+          imagePullPolicy: IfNotPresent
           serviceType: ClusterIP
           servicePort: 80
-          containerPort: 8000
-          registry: dp.apps.rancher.io
-          repository: containers/lmcache-lmstack-router
-          tag: 0.1.10-3.60
-          imagePullPolicy: IfNotPresent
           resources:
             requests:
               cpu: 400m
               memory: 1000Mi
             limits:
               memory: 1000Mi
-          autoscaling:
-            enabled: false
-            minReplicas: 1
-            maxReplicas: 3
-            targetCPUUtilizationPercentage: 80
+          startupProbe:
+            failureThreshold: 30
           # Router stays internal. No ingress here on purpose.
           ingress:
             enabled: false
@@ -303,17 +308,15 @@ spec:
     # =========================================================================
     - chartName: litellm
       chartRepo: suse-ai-registry
-      chartVersion: 1.81.13
+      chartVersion: 1.106.4
+      dependsOn:
+        - vllm-stack
       values:
-        global:
-          imageRegistry: ""
-          imagePullSecrets:
-            - application-collection
         image:
           registry: registry.suse.com
-          repository: ai/containers/litellm-database
-          # Match the chart version (1.81.13).
-          tag: v1.81.13
+          repository: ai/containers/litellm
+          # Match the chart version (1.106.4).
+          tag: v1.106.4
           pullPolicy: IfNotPresent
         replicaCount: 1
 
@@ -346,12 +349,15 @@ spec:
             username: litellm
             # CHANGE ME. Internal-only credential; rotate for production.
             password: ChangeMe-litellm-db-password
-            postgres-password: ChangeMe-litellm-db-password
+            # postgresPassword (superuser) is left unset on purpose: the
+            # subchart generates a random one on first install and keeps it
+            # across upgrades. LiteLLM does not use the superuser.
           # StorageClass for the Postgres data PVC. Leave "" to use the cluster
           # default; set explicitly (e.g. "local-path") if there is no default,
           # otherwise the postgresql-0 pod hangs in Pending on an unbound PVC.
+          # The key is storageClassName: the subchart ignores storageClass.
           persistence:
-            storageClass: "local-path"
+            storageClassName: ""
           podTemplates:
             initContainers:
               volume-permissions:
@@ -377,11 +383,16 @@ spec:
             # Don't crash on provider-specific params vLLM doesn't accept.
             drop_params: true
             # Spend/usage is tracked in the database per key/team out of the box.
-            # The metrics override must preserve this guardrail. Helm replaces lists.
-            # OSS, config-only (no extra image/script/license). Runs a local
-            # heuristic + similarity check against a built-in list of known
-            # prompt-injection attacks on every request. Applies GLOBALLY (OSS
-            # cannot scope guardrails per key/team).
+            # The metrics override retains the guardrail when Helm replaces this list.
+
+            # --- Guardrail: prompt-injection detection (ENABLED by default) ----
+            # OSS, config-only (no extra image, license or outbound calls).
+            # Fuzzy-matches each prompt (chat/completions and embeddings) against
+            # a built-in list of known prompt-injection phrases. Applies GLOBALLY:
+            # OSS LiteLLM cannot scope it per key/team. With reject_as_response,
+            # a flagged request gets the refusal as a normal response instead of
+            # HTTP 400. Expect occasional false positives, and some CPU per
+            # request on long prompts (e.g. RAG context).
             callbacks: ["detect_prompt_injection"]
             prompt_injection_params:
               heuristics_check: true
@@ -404,14 +415,14 @@ spec:
           # --- Model endpoints (the routing table) -----------------------------
           # Pattern for an in-cluster vLLM model served by the router above:
           #   model:    openai/<exact modelURL from servingEngineSpec>
-          #   api_base: http://vllm-router-service:80/v1   (same namespace)
+          #   api_base: http://vllm-stack-router-service:80/v1   (same namespace)
           #   api_key:  any non-empty value (router has no auth; LiteLLM does)
           # access_groups: logical tiers you grant to teams/keys.
           model_list:
             - model_name: llama-3.2-1b
               litellm_params:
                 model: openai/meta-llama/Llama-3.2-1B-Instruct
-                api_base: http://vllm-router-service:80/v1
+                api_base: http://vllm-stack-router-service:80/v1
                 api_key: dummy-vllm-has-no-auth
               model_info:
                 access_groups: ["general"]
@@ -421,7 +432,7 @@ spec:
             # - model_name: llama-3.1-70b
             #   litellm_params:
             #     model: openai/meta-llama/Llama-3.1-70B-Instruct
-            #     api_base: http://vllm-router-service:80/v1
+            #     api_base: http://vllm-stack-router-service:80/v1
             #     api_key: dummy-vllm-has-no-auth
             #   model_info:
             #     access_groups: ["restricted"]
@@ -456,7 +467,7 @@ spec:
                   pathType: Prefix
           tls: []
 
-        # The vLLM release owns the authenticated monitor for this Service.
+        # The vllm-stack release owns the authenticated monitor for this Service.
         serviceMonitor:
           enabled: false
           interval: 15s

@@ -32,8 +32,9 @@ def read_yaml(text, expression="."):
     return json.loads(run("yq", "ea", "-o=json", "-I=0", expression, "-", stdin=text))
 
 
-def render(name, component, override):
-    chart = Path(os.environ[name.upper() + "_CHART"]).resolve(strict=True)
+def render(chart_env, component, override):
+    name = component["chartName"]
+    chart = Path(os.environ[chart_env]).resolve(strict=True)
     metadata = read_yaml(run("helm", "show", "chart", chart))
     if (metadata["name"], metadata["version"]) != (name, component["chartVersion"]):
         raise ValueError(
@@ -82,11 +83,11 @@ class InferenceTelemetry(unittest.TestCase):
     def test_contract_only_changes_managed_settings(self):
         self.assertEqual(set(self.contract), {"version", "metrics", "traces"})
         self.assertEqual(self.contract["version"], 1)
-        self.assertEqual(set(self.components), {"vllm", "litellm"})
+        self.assertEqual(set(self.components), {"vllm-stack", "litellm"})
         self.assertEqual(
             self.contract["metrics"],
             {
-                "vllm": {"aifTelemetry": {"metrics": True}},
+                "vllm-stack": {"aifTelemetry": {"metrics": True}},
                 "litellm": {
                     "proxy_config": {
                         "litellm_settings": {
@@ -113,7 +114,7 @@ class InferenceTelemetry(unittest.TestCase):
         self.assertEqual(
             self.contract["traces"],
             {
-                "vllm": {"routerSpec": {"otel": {"endpoint": "${OTLP_GRPC_ENDPOINT}"}}},
+                "vllm-stack": {"routerSpec": {"otel": {"endpoint": "${OTLP_GRPC_ENDPOINT}"}}},
             },
         )
 
@@ -123,14 +124,23 @@ class InferenceTelemetry(unittest.TestCase):
             with self.subTest(metrics=metrics, traces=traces):
                 patch = {}
                 if metrics:
-                    patch.update(self.contract["metrics"]["vllm"])
+                    patch.update(self.contract["metrics"]["vllm-stack"])
                 if traces:
-                    trace = json.dumps(self.contract["traces"]["vllm"])
+                    trace = json.dumps(self.contract["traces"]["vllm-stack"])
                     patch.update(
                         json.loads(trace.replace("${OTLP_GRPC_ENDPOINT}", ENDPOINT))
                     )
-                docs = render("vllm", self.components["vllm"], patch)
+                docs = render("VLLM_CHART", self.components["vllm-stack"], patch)
                 self.check_router(objects(docs, "Deployment"), traces)
+                (router,) = [
+                    svc for svc in objects(docs, "Service")
+                    if svc["metadata"]["name"] == "vllm-stack-router-service"
+                ]
+                self.assertEqual(router["spec"]["type"], "ClusterIP")
+                self.assertIn(
+                    (80, 8000),
+                    [(p["port"], p["targetPort"]) for p in router["spec"]["ports"]],
+                )
                 monitors = objects(docs, "ServiceMonitor")
                 self.assertEqual(len(monitors), 2 if metrics else 0)
                 if metrics:
@@ -176,12 +186,16 @@ class InferenceTelemetry(unittest.TestCase):
                 targets["job"]["sourceLabels"], ["__meta_kubernetes_service_name"]
             )
             product_name = targets["suse_ai_product"]["replacement"]
+            self.assertEqual(
+                meta["name"],
+                "vllm-stack-aif-" + ("engines" if product_name == "vllm" else "litellm"),
+            )
             endpoints[product_name] = endpoint
             selected = [
                 s for s in services if labels.items() <= s["metadata"]["labels"].items()
             ]
             if product_name == "vllm":
-                self.assertEqual(labels["app.kubernetes.io/instance"], "vllm")
+                self.assertEqual(labels["app.kubernetes.io/instance"], "vllm-stack")
                 self.assertEqual(
                     labels["app.kubernetes.io/component"], "serving-engine"
                 )
@@ -248,7 +262,7 @@ class InferenceTelemetry(unittest.TestCase):
     def test_pinned_litellm_service_and_callbacks(self):
         for enabled in (False, True):
             patch = self.contract["metrics"]["litellm"] if enabled else {}
-            docs = render("litellm", self.components["litellm"], patch)
+            docs = render("LITELLM_CHART", self.components["litellm"], patch)
             self.assertEqual(objects(docs, "ServiceMonitor"), [])
             (svc,) = [
                 s
@@ -265,7 +279,12 @@ class InferenceTelemetry(unittest.TestCase):
                 for c in objects(docs, "ConfigMap")
                 if "config.yaml" in c.get("data", {})
             ]
-            settings = read_yaml(config)["litellm_settings"]
+            proxy = read_yaml(config)
+            self.assertEqual(
+                proxy["model_list"][0]["litellm_params"]["api_base"],
+                "http://vllm-stack-router-service:80/v1",
+            )
+            settings = proxy["litellm_settings"]
             expected = ["detect_prompt_injection"] + (["prometheus"] if enabled else [])
             self.assertEqual(settings["callbacks"], expected)
             if enabled:
