@@ -141,7 +141,7 @@ func newBVCFixture(t *testing.T, helmOps ...bvcHelmOp) *bvcFixture {
 
 func (f *bvcFixture) verify(t *testing.T) time.Duration {
 	t.Helper()
-	wait, err := f.r.verifyBundleVersions(context.Background(), f.w, f.keys)
+	wait, _, err := f.r.verifyBundleVersions(context.Background(), f.w, f.keys)
 	if err != nil {
 		t.Fatalf("verifyBundleVersions: %v", err)
 	}
@@ -448,7 +448,7 @@ func TestBundleVersionResync_OnlyForFleetBundle(t *testing.T) {
 	f := newBVCFixture(t, bvcHelmOp{ns: bvcLocal, statusVersion: bvcPinned, bundleVersion: strPtr("")})
 	f.w.Spec.DeployStrategy = aiplatformv1alpha1.AIWorkloadDeployGitOps
 	setCondition(&f.w.Status.Conditions, conditionTypeBundleVersionMismatch, metav1.ConditionTrue, reasonBundleVersionMissing, "stale", f.w.Generation)
-	if wait := f.r.bundleVersionResync(context.Background(), f.w, f.keys); wait != 0 {
+	if wait, _ := f.r.bundleVersionResync(context.Background(), f.w, f.keys); wait != 0 {
 		t.Fatalf("bundleVersionResync = %v, want 0", wait)
 	}
 	if got := f.resync(t, bvcLocal); got != "" {
@@ -471,7 +471,7 @@ func TestBundleVersionResync_ReadErrorRetriesLater(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	if wait := f.r.bundleVersionResync(context.Background(), f.w, f.keys); wait != bundleVersionResyncInterval {
+	if wait, _ := f.r.bundleVersionResync(context.Background(), f.w, f.keys); wait != bundleVersionResyncInterval {
 		t.Fatalf("wait = %v, want %v to try again", wait, bundleVersionResyncInterval)
 	}
 }
@@ -640,5 +640,27 @@ func TestVerifyBundleVersions_LatestUnpinnedDeploymentDecides(t *testing.T) {
 	f.verify(t)
 	if cond := f.condition(); cond == nil || cond.Reason != reasonUnpinnedChartDeployed {
 		t.Fatalf("condition = %+v, want %s", cond, reasonUnpinnedChartDeployed)
+	}
+}
+
+// The check returns the held components, with a message for their component
+// cells naming the pinned version and the Retry.
+func TestVerifyBundleVersions_ReturnsHeldComponents(t *testing.T) {
+	f := newBVCFixture(t,
+		bvcHelmOp{ns: bvcLocal, statusVersion: bvcPinned, bundleVersion: strPtr(bvcPinned), paused: true, bds: []bvcBD{{version: "", applied: true}}},
+		bvcHelmOp{ns: bvcDefault, statusVersion: bvcPinned, bundleVersion: strPtr(bvcPinned)},
+	)
+	_, held, err := f.r.verifyBundleVersions(context.Background(), f.w, f.keys)
+	if err != nil {
+		t.Fatalf("verifyBundleVersions: %v", err)
+	}
+	msg, ok := held[bvcLocal+"/"+bvcName]
+	if len(held) != 1 || !ok {
+		t.Fatalf("held = %v, want only %s/%s", held, bvcLocal, bvcName)
+	}
+	for _, want := range []string{strconv.Quote(bvcPinned), "Retry"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("held message %q must contain %q", msg, want)
+		}
 	}
 }

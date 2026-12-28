@@ -48,18 +48,19 @@ const (
 // from the published repository, so the check, and any condition an earlier
 // strategy left, does not apply to them. A failed read is logged and the check
 // tried again later, so it never keeps the rest of the reconcile from running.
-// It returns how soon to look again.
-func (r *AIWorkloadReconciler) bundleVersionResync(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, keys []HelmOpKey) time.Duration {
+// It returns how soon to look again, and the held components for the
+// component matrix (see verifyBundleVersions).
+func (r *AIWorkloadReconciler) bundleVersionResync(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, keys []HelmOpKey) (time.Duration, map[string]string) {
 	if w.Spec.DeployStrategy != aiplatformv1alpha1.AIWorkloadDeployFleetBundle {
 		meta.RemoveStatusCondition(&w.Status.Conditions, conditionTypeBundleVersionMismatch)
-		return 0
+		return 0, nil
 	}
-	wait, err := r.verifyBundleVersions(ctx, w, keys)
+	wait, held, err := r.verifyBundleVersions(ctx, w, keys)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "could not check the chart versions of Fleet Bundles; trying again later")
-		return bundleVersionResyncInterval
+		return bundleVersionResyncInterval, nil
 	}
-	return wait
+	return wait, held
 }
 
 // bundleVersion classifies a HelmOp-generated Bundle by its chart version.
@@ -199,15 +200,19 @@ func (r *AIWorkloadReconciler) holdHelmOp(ctx context.Context, w *aiplatformv1al
 // pin and a repair would downgrade it, so the HelmOp is paused in Fleet (see
 // holdHelmOp) and the condition and a Warning event ask for a Retry to
 // approve the downgrade.
-// It returns how soon to look again (0: no need).
-func (r *AIWorkloadReconciler) verifyBundleVersions(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, keys []HelmOpKey) (time.Duration, error) {
+// It returns how soon to look again (0: no need), and the held components by
+// "<namespace>/<name>" with the message their component cells carry: paused,
+// the agent stops reporting their status, so the last one reported would be
+// misleading.
+func (r *AIWorkloadReconciler) verifyBundleVersions(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, keys []HelmOpKey) (time.Duration, map[string]string, error) {
 	now := r.clock()
 	var wait time.Duration
 	var stuck, held []string
+	heldCells := map[string]string{}
 	for _, k := range keys {
 		state, ho, pinned, err := r.helmOpBundleVersion(ctx, w, k.Namespace, k.Name)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		ref := fmt.Sprintf("%s/%s (pinned %q)", k.Namespace, k.Name, pinned)
 		switch state {
@@ -218,6 +223,9 @@ func (r *AIWorkloadReconciler) verifyBundleVersions(ctx context.Context, w *aipl
 			continue
 		case bundleVersionUnpinnedApplied:
 			held = append(held, ref)
+			heldCells[k.Namespace+"/"+k.Name] = fmt.Sprintf(
+				"Paused in Fleet: this cluster may run a newer chart than the pinned %q, and its status is not updated while paused. "+
+					"Retry the workload to restore the pinned version.", pinned)
 			continue
 		}
 
@@ -234,7 +242,7 @@ func (r *AIWorkloadReconciler) verifyBundleVersions(ctx context.Context, w *aipl
 		}
 		value := fmt.Sprintf("%d:%d:%d", ho.GetGeneration(), attempt+1, now.Unix())
 		if err := r.setResyncAnnotation(ctx, ho, value); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		log.FromContext(ctx).Info("Fleet Bundle has no chart version; asking Fleet to regenerate it",
 			"namespace", k.Namespace, "name", k.Name, "pinnedVersion", pinned, "attempt", attempt+1)
@@ -275,7 +283,7 @@ func (r *AIWorkloadReconciler) verifyBundleVersions(ctx context.Context, w *aipl
 		setCondition(&w.Status.Conditions, conditionTypeBundleVersionMismatch, metav1.ConditionFalse, reasonNoMissingBundleVersions,
 			"No Fleet Bundle of this workload is missing its chart version.", w.Generation)
 	}
-	return wait, nil
+	return wait, heldCells, nil
 }
 
 // shorterWait returns the shorter of two delays, treating 0 as "none".

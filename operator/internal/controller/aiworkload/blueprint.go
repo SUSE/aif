@@ -284,11 +284,11 @@ func (r *AIWorkloadReconciler) reconcileBlueprintStatus(ctx context.Context, w *
 		return ctrl.Result{}, false, err
 	}
 	// Repair Bundles Fleet generated without a chart version (see verifyBundleVersions).
-	versionResync := r.bundleVersionResync(ctx, w, keys)
+	versionResync, heldCells := r.bundleVersionResync(ctx, w, keys)
 	// Prune baselines to match current desired HelmOp UIDs.
 	desiredUIDs := r.collectDesiredHelmOpUIDs(ctx, keys)
 	w.Status.RenderBaselines = pruneRenderBaselines(w.Status.RenderBaselines, desiredUIDs)
-	cells, err := r.buildComponentMatrix(ctx, w, keys, expectedDigests)
+	cells, err := r.buildComponentMatrix(ctx, w, keys, expectedDigests, heldCells)
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
@@ -2036,12 +2036,15 @@ func digestReleaseName(c aiplatformv1alpha1.BlueprintComponent) string {
 
 // buildComponentMatrix returns one sorted (component, cluster) cell per desired HelmOp key,
 // render-gated on the parent Bundle. A missing BundleDeployment for an expected cluster yields
-// a Pending cell (never absent).
+// a Pending cell (never absent). held maps the "<namespace>/<name>" of components paused in
+// Fleet (see verifyBundleVersions) to the message their cells carry instead of the last status
+// their agents reported; such cells stay Pending unless they report a failure.
 func (r *AIWorkloadReconciler) buildComponentMatrix(
 	ctx context.Context,
 	w *aiplatformv1alpha1.AIWorkload,
 	keys []HelmOpKey,
 	expectedDigests map[string]string,
+	held map[string]string,
 ) ([]aiplatformv1alpha1.AIWorkloadComponentStatus, error) {
 	cells := []aiplatformv1alpha1.AIWorkloadComponentStatus{}
 	epoch := r.retryEpochValue(w)
@@ -2089,6 +2092,9 @@ func (r *AIWorkloadReconciler) buildComponentMatrix(
 				msg, _, _ = unstructured.NestedString(bd.Object, "status", "display", "message")
 			case aiplatformv1alpha1.AIWorkloadClusterPhasePending:
 				msg = pendingFailureMessage(bd, current)
+			}
+			if heldMsg, ok := held[k.Namespace+"/"+k.Name]; ok && phase != aiplatformv1alpha1.AIWorkloadClusterPhaseFailed {
+				phase, msg = aiplatformv1alpha1.AIWorkloadClusterPhasePending, heldMsg
 			}
 			rev, _, _ := unstructured.NestedString(bd.Object, "status", "appliedDeploymentID")
 			cells = append(cells, aiplatformv1alpha1.AIWorkloadComponentStatus{
