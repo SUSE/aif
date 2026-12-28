@@ -892,16 +892,16 @@ func (r *AIWorkloadReconciler) ensureBlueprintHelmOp(
 			_ = unstructured.SetNestedField(ho.Object, repoInfo.ClientSecret, "spec", "helmSecretName")
 		}
 
-		// Leave the HelmOp unchanged while its cluster may run a newer chart than
-		// the pin and applying it would downgrade that chart (see holdHelmOp).
-		held, err := r.holdHelmOp(ctx, w, pair.ns, bundleName, epoch)
+		// Pause the HelmOp in Fleet while its cluster may run a newer chart than
+		// the pin and deploying the pin would downgrade that chart (see holdHelmOp).
+		held, err := r.holdHelmOp(ctx, w, pair.ns, bundleName)
 		if err != nil {
 			return "", fmt.Errorf("check HelmOp %s/%s for an unpinned chart: %w", pair.ns, bundleName, err)
 		}
 		if held {
-			log.FromContext(ctx).Info("Leaving HelmOp unchanged: an unpinned chart was installed and applying it would downgrade the chart",
+			log.FromContext(ctx).Info("Pausing HelmOp: an unpinned chart was installed and deploying the pin would downgrade the chart",
 				"namespace", pair.ns, "name", bundleName)
-			continue
+			_ = unstructured.SetNestedField(ho.Object, true, "spec", "paused")
 		}
 
 		if err := r.Patch(ctx, ho, client.Apply,

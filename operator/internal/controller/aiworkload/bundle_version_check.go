@@ -71,19 +71,21 @@ const (
 	// bundleVersionMissing: the Bundle lost the pinned version, but no agent has
 	// applied it yet, so regenerating it is a repair.
 	bundleVersionMissing
-	// bundleVersionCatchingUp: Fleet has not regenerated the Bundle since the
-	// HelmOp's forceSyncGeneration changed; a regeneration is under way.
+	// bundleVersionCatchingUp: Fleet is rolling out a change the operator
+	// already made: it has not regenerated the Bundle since the HelmOp's
+	// forceSyncGeneration changed, or a Retry approved restoring the pin and
+	// the BundleDeployments have not been updated yet.
 	bundleVersionCatchingUp
-	// bundleVersionUnpinnedApplied: an agent applied the Bundle without a
-	// version, so the cluster may run a newer chart than the pin and
-	// regenerating the Bundle would downgrade it.
+	// bundleVersionUnpinnedApplied: an agent applied a deployment without a
+	// version, so the cluster may run a newer chart than the pin, and Fleet
+	// deploying the pin would downgrade it.
 	bundleVersionUnpinnedApplied
 )
 
 // helmOpBundleVersion reads the HelmOp ns/name of w and the Bundle Fleet
-// generated from it, and classifies the Bundle's chart version. It also
-// returns the HelmOp (nil when absent or owned by another workload) and its
-// pinned version.
+// generated from it, and classifies the chart version the Bundle and its
+// BundleDeployments carry. It also returns the HelmOp (nil when absent or
+// owned by another workload) and its pinned version.
 func (r *AIWorkloadReconciler) helmOpBundleVersion(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, ns, name string) (bundleVersion, *unstructured.Unstructured, string, error) {
 	ho, err := r.getHelmOpIn(ctx, ns, name)
 	if err != nil {
@@ -108,39 +110,58 @@ func (r *AIWorkloadReconciler) helmOpBundleVersion(ctx context.Context, w *aipla
 	}
 	// Only a missing version is judged. While Fleet applies a version change it
 	// writes the Bundle before the HelmOp status, so a differing version is
-	// usually a change in progress.
-	if got, _, _ := unstructured.NestedString(b.Object, "spec", "helm", "version"); got != "" {
+	// usually a change in progress. A HelmOp the operator paused is judged too:
+	// pausing makes Fleet regenerate the Bundle with the pin, while the paused
+	// BundleDeployments keep the deployment the agent applied.
+	got, _, _ := unstructured.NestedString(b.Object, "spec", "helm", "version")
+	paused, _, _ := unstructured.NestedBool(ho.Object, "spec", "paused")
+	if got != "" && !paused {
+		return bundleVersionOK, ho, pinned, nil
+	}
+	applied, appliedAt, err := r.unpinnedChartApplied(ctx, ns, name)
+	if err != nil {
+		return bundleVersionOK, ho, pinned, err
+	}
+	if applied {
+		// A Retry after that deployment approves restoring the pin.
+		if r.retryEpochValue(w) > appliedAt {
+			return bundleVersionCatchingUp, ho, pinned, nil
+		}
+		return bundleVersionUnpinnedApplied, ho, pinned, nil
+	}
+	if got != "" {
 		return bundleVersionOK, ho, pinned, nil
 	}
 	if forceSyncGeneration(ho) != forceSyncGeneration(b) {
 		return bundleVersionCatchingUp, ho, pinned, nil
 	}
-	applied, err := r.unpinnedChartApplied(ctx, ns, name)
-	if err != nil {
-		return bundleVersionOK, ho, pinned, err
-	}
-	if applied {
-		return bundleVersionUnpinnedApplied, ho, pinned, nil
-	}
 	return bundleVersionMissing, ho, pinned, nil
 }
 
 // unpinnedChartApplied reports whether an agent applied a deployment of the
-// Bundle ns/name that carried no chart version.
-func (r *AIWorkloadReconciler) unpinnedChartApplied(ctx context.Context, ns, name string) (bool, error) {
+// Bundle ns/name that carried no chart version, and the highest
+// forceSyncGeneration among such deployments.
+func (r *AIWorkloadReconciler) unpinnedChartApplied(ctx context.Context, ns, name string) (bool, int64, error) {
 	bds, err := r.listBundleDeployments(ctx, ns, name)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
+	found := false
+	var at int64
 	for i := range bds {
 		desired, _, _ := unstructured.NestedString(bds[i].Object, "spec", "deploymentID")
 		applied, _, _ := unstructured.NestedString(bds[i].Object, "status", "appliedDeploymentID")
 		version, _, _ := unstructured.NestedString(bds[i].Object, "spec", "options", "helm", "version")
-		if desired != "" && applied == desired && version == "" {
-			return true, nil
+		if desired == "" || applied != desired || version != "" {
+			continue
 		}
+		g, _, _ := unstructured.NestedInt64(bds[i].Object, "spec", "options", "forceSyncGeneration")
+		if !found || g > at {
+			at = g
+		}
+		found = true
 	}
-	return false, nil
+	return found, at, nil
 }
 
 func forceSyncGeneration(u *unstructured.Unstructured) int64 {
@@ -148,17 +169,16 @@ func forceSyncGeneration(u *unstructured.Unstructured) int64 {
 	return g
 }
 
-// holdHelmOp reports whether the operator must leave the HelmOp ns/name as it
-// is: an agent applied its Bundle without a chart version, and any change to
-// the HelmOp would make Fleet regenerate the Bundle with the pin, downgrading
-// the chart. A Retry approves the downgrade: once the workload's retry epoch
-// is past the HelmOp's forceSyncGeneration, the HelmOp is applied again.
-func (r *AIWorkloadReconciler) holdHelmOp(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, ns, name string, epoch int64) (bool, error) {
-	state, ho, _, err := r.helmOpBundleVersion(ctx, w, ns, name)
-	if err != nil || state != bundleVersionUnpinnedApplied {
-		return false, err
-	}
-	return epoch <= forceSyncGeneration(ho), nil
+// holdHelmOp reports whether the HelmOp ns/name must be paused in Fleet: an
+// agent applied its Bundle without a chart version, and Fleet deploying the
+// pin, which it does whenever it regenerates the Bundle (after any HelmOp
+// change, or a Fleet restart), would downgrade the chart. Paused, the
+// BundleDeployments keep that deployment and changes are only staged. A Retry
+// approves the downgrade: a retry epoch past that deployment's
+// forceSyncGeneration releases the hold.
+func (r *AIWorkloadReconciler) holdHelmOp(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, ns, name string) (bool, error) {
+	state, _, _, err := r.helmOpBundleVersion(ctx, w, ns, name)
+	return state == bundleVersionUnpinnedApplied, err
 }
 
 // verifyBundleVersions looks for Bundles that Fleet generated without the
@@ -176,12 +196,12 @@ func (r *AIWorkloadReconciler) holdHelmOp(ctx context.Context, w *aiplatformv1al
 // the affected Bundles.
 //
 // Once an agent has applied it, the cluster may run a newer chart than the
-// pin and a repair would downgrade it, so nothing is changed (see holdHelmOp)
-// and the condition and a Warning event ask for a Retry to approve it.
+// pin and a repair would downgrade it, so the HelmOp is paused in Fleet (see
+// holdHelmOp) and the condition and a Warning event ask for a Retry to
+// approve the downgrade.
 // It returns how soon to look again (0: no need).
 func (r *AIWorkloadReconciler) verifyBundleVersions(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, keys []HelmOpKey) (time.Duration, error) {
 	now := r.clock()
-	epoch := r.retryEpochValue(w)
 	var wait time.Duration
 	var stuck, held []string
 	for _, k := range keys {
@@ -197,12 +217,7 @@ func (r *AIWorkloadReconciler) verifyBundleVersions(ctx context.Context, w *aipl
 			wait = shorterWait(wait, bundleVersionResyncInterval)
 			continue
 		case bundleVersionUnpinnedApplied:
-			if epoch > forceSyncGeneration(ho) {
-				// Approved by a Retry; the HelmOp is applied again this pass.
-				wait = shorterWait(wait, bundleVersionResyncInterval)
-			} else {
-				held = append(held, ref)
-			}
+			held = append(held, ref)
 			continue
 		}
 
@@ -233,7 +248,7 @@ func (r *AIWorkloadReconciler) verifyBundleVersions(ctx context.Context, w *aipl
 		msgs = append(msgs, fmt.Sprintf(
 			"The agent installed these components from Fleet Bundles without a chart version: %s. "+
 				"The cluster may run a newer chart than the blueprint pins, and restoring the pin is a downgrade, "+
-				"so the operator leaves these components unchanged, including changes made to them. "+
+				"so the operator pauses these components in Fleet and deploys changes made to them only after a Retry. "+
 				"Retry the workload to restore the pinned versions.",
 			strings.Join(held, "; ")))
 	}

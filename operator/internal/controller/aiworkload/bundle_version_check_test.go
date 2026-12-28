@@ -50,6 +50,10 @@ type bvcHelmOp struct {
 	unpinned bool
 	// fsg and bundleFSG are the HelmOp's and the Bundle's forceSyncGeneration.
 	fsg, bundleFSG int64
+	// paused marks a HelmOp the operator paused in Fleet.
+	paused bool
+	// epoch is the workload's retry epoch.
+	epoch int64
 	// bds are the BundleDeployments of the Bundle.
 	bds []bvcBD
 }
@@ -61,6 +65,8 @@ type bvcBD struct {
 	applied bool
 	// fresh marks a BundleDeployment Fleet has not assigned a deployment yet.
 	fresh bool
+	// fsg is the forceSyncGeneration of the deployment.
+	fsg int64
 }
 
 type bvcFixture struct {
@@ -100,6 +106,10 @@ func newBVCFixture(t *testing.T, helmOps ...bvcHelmOp) *bvcFixture {
 		if h.fsg != 0 {
 			_ = unstructured.SetNestedField(ho.Object, h.fsg, "spec", "forceSyncGeneration")
 		}
+		if h.paused {
+			_ = unstructured.SetNestedField(ho.Object, true, "spec", "paused")
+		}
+		w.Annotations = setRetryEpoch(w.Annotations, h.epoch)
 		if h.statusVersion != "" {
 			_ = unstructured.SetNestedField(ho.Object, h.statusVersion, "status", "version")
 		}
@@ -182,6 +192,9 @@ func bvcBundleDeployment(ns, name string, i int, d bvcBD) *unstructured.Unstruct
 	_ = unstructured.SetNestedField(bd.Object, "s-new", "spec", "deploymentID")
 	if d.version != "" {
 		_ = unstructured.SetNestedField(bd.Object, d.version, "spec", "options", "helm", "version")
+	}
+	if d.fsg != 0 {
+		_ = unstructured.SetNestedField(bd.Object, d.fsg, "spec", "options", "forceSyncGeneration")
 	}
 	applied := "s-old"
 	if d.applied {
@@ -276,12 +289,12 @@ func TestVerifyBundleVersions_UnpinnedChartAppliedIsHeldAndReported(t *testing.T
 	}
 }
 
-// After a Retry the HelmOp carries a forceSyncGeneration Fleet has not copied
-// into the Bundle yet: the regeneration is under way, so nothing is held or
-// nudged, and the workload looks again later.
+// The HelmOp carries a forceSyncGeneration Fleet has not copied into the
+// Bundle yet: the regeneration is under way, so nothing is nudged, and the
+// workload looks again later.
 func TestVerifyBundleVersions_WaitsWhileFleetCatchesUp(t *testing.T) {
-	f := newBVCFixture(t, bvcHelmOp{ns: bvcLocal, statusVersion: bvcPinned, bundleVersion: strPtr(""), fsg: 2, bundleFSG: 1,
-		bds: []bvcBD{{version: "", applied: true}}})
+	f := newBVCFixture(t, bvcHelmOp{ns: bvcLocal, statusVersion: bvcPinned, bundleVersion: strPtr(""), fsg: 2, bundleFSG: 1, epoch: 2,
+		bds: []bvcBD{{version: "", applied: false, fsg: 1}}})
 	if wait := f.verify(t); wait != bundleVersionResyncInterval {
 		t.Fatalf("wait = %v, want %v", wait, bundleVersionResyncInterval)
 	}
@@ -508,16 +521,16 @@ func TestReconcileBlueprintStatus_NudgesFleetForEmptyBundleVersion(t *testing.T)
 	}
 }
 
-// Once an agent applied a Bundle without a chart version, any change to the
-// HelmOp makes Fleet regenerate the Bundle with the pin, downgrading the chart
-// the cluster may run. The component's HelmOp is left as it is, including
-// changes the user made, until a Retry approves the downgrade.
-func TestEnsureBlueprintHelmOp_HoldsComponentRunningAnUnpinnedChart(t *testing.T) {
+// Once an agent applied a Bundle without a chart version, Fleet regenerating
+// the Bundle with the pin (after any HelmOp change, or a Fleet restart)
+// downgrades the chart the cluster may run. The component's HelmOp is paused
+// in Fleet, so changes, including the user's, are staged but not deployed,
+// until a Retry approves the downgrade.
+func TestEnsureBlueprintHelmOp_PausesComponentRunningAnUnpinnedChart(t *testing.T) {
 	e := newHelmOpDepsEnv(t, true)
 	c := depComponent()
 	c.DependsOn = nil
 	name := blueprintBundleName(e.w.Name, c.ChartName)
-	pin := c.ChartVersion
 	e.render(t, c)
 
 	b := &unstructured.Unstructured{}
@@ -531,7 +544,7 @@ func TestEnsureBlueprintHelmOp_HoldsComponentRunningAnUnpinnedChart(t *testing.T
 			t.Fatalf("create %s: %v", o.GetObjectKind().GroupVersionKind().Kind, err)
 		}
 	}
-	pinned := func() (string, int64) {
+	rendered := func() (string, int64, bool) {
 		t.Helper()
 		ho, ok := fleetObject(t, e.c, helmOpGVK.Kind, name)
 		if !ok {
@@ -539,19 +552,20 @@ func TestEnsureBlueprintHelmOp_HoldsComponentRunningAnUnpinnedChart(t *testing.T
 		}
 		v, _, _ := unstructured.NestedString(ho.Object, "spec", "helm", "version")
 		g, _, _ := unstructured.NestedInt64(ho.Object, "spec", "forceSyncGeneration")
-		return v, g
+		p, _, _ := unstructured.NestedBool(ho.Object, "spec", "paused")
+		return v, g, p
 	}
 
 	c.ChartVersion = bvcNewer
 	e.render(t, c)
-	if v, g := pinned(); v != pin || g != 0 {
-		t.Fatalf("held HelmOp = version %q, forceSyncGeneration %d; want it unchanged (%s, 0)", v, g, pin)
+	if v, g, p := rendered(); v != bvcNewer || g != 0 || !p {
+		t.Fatalf("held HelmOp = version %q, forceSyncGeneration %d, paused %v; want the change staged while paused (%s, 0, true)", v, g, p, bvcNewer)
 	}
 
 	e.w.Annotations = setRetryEpoch(e.w.Annotations, 1)
 	e.render(t, c)
-	if v, g := pinned(); v != bvcNewer || g != 1 {
-		t.Fatalf("after Retry HelmOp = version %q, forceSyncGeneration %d; want %s, 1", v, g, bvcNewer)
+	if v, g, p := rendered(); v != bvcNewer || g != 1 || p {
+		t.Fatalf("after Retry HelmOp = version %q, forceSyncGeneration %d, paused %v; want %s, 1, false", v, g, p, bvcNewer)
 	}
 }
 
@@ -559,9 +573,8 @@ func TestEnsureBlueprintHelmOp_HoldsComponentRunningAnUnpinnedChart(t *testing.T
 // component is no longer reported as held, and the check looks again once the
 // HelmOp has been applied.
 func TestVerifyBundleVersions_RetryApprovesTheDowngrade(t *testing.T) {
-	f := newBVCFixture(t, bvcHelmOp{ns: bvcLocal, statusVersion: bvcPinned, bundleVersion: strPtr(""),
+	f := newBVCFixture(t, bvcHelmOp{ns: bvcLocal, statusVersion: bvcPinned, bundleVersion: strPtr(bvcPinned), paused: true, epoch: 1,
 		bds: []bvcBD{{version: "", applied: true}}})
-	f.w.Annotations = setRetryEpoch(f.w.Annotations, 1)
 	if wait := f.verify(t); wait != bundleVersionResyncInterval {
 		t.Fatalf("wait = %v, want %v", wait, bundleVersionResyncInterval)
 	}
@@ -573,5 +586,59 @@ func TestVerifyBundleVersions_RetryApprovesTheDowngrade(t *testing.T) {
 	}
 	if ev := f.events(); len(ev) != 0 {
 		t.Fatalf("events = %v, want none once approved", ev)
+	}
+}
+
+// A Retry made before the unpinned chart was applied does not approve its
+// downgrade: the deployment that installed it already carries that epoch.
+func TestVerifyBundleVersions_EarlierRetryDoesNotApprove(t *testing.T) {
+	f := newBVCFixture(t, bvcHelmOp{ns: bvcLocal, statusVersion: bvcPinned, bundleVersion: strPtr(""), fsg: 1, bundleFSG: 1, epoch: 1,
+		bds: []bvcBD{{version: "", applied: true, fsg: 1}}})
+	f.verify(t)
+	if cond := f.condition(); cond == nil || cond.Reason != reasonUnpinnedChartDeployed {
+		t.Fatalf("condition = %+v, want %s", cond, reasonUnpinnedChartDeployed)
+	}
+}
+
+// Pausing the HelmOp makes Fleet regenerate the Bundle with the pin, but the
+// paused BundleDeployments keep the unpinned deployment: the component stays
+// held, and nothing is nudged.
+func TestVerifyBundleVersions_PausedComponentStaysHeld(t *testing.T) {
+	f := newBVCFixture(t, bvcHelmOp{ns: bvcLocal, statusVersion: bvcPinned, bundleVersion: strPtr(bvcPinned), paused: true,
+		bds: []bvcBD{{version: "", applied: true}}})
+	if wait := f.verify(t); wait != 0 {
+		t.Fatalf("wait = %v, want no requeue while held", wait)
+	}
+	if got := f.resync(t, bvcLocal); got != "" {
+		t.Fatalf("resync annotation = %q, want none", got)
+	}
+	if cond := f.condition(); cond == nil || cond.Reason != reasonUnpinnedChartDeployed {
+		t.Fatalf("condition = %+v, want %s", cond, reasonUnpinnedChartDeployed)
+	}
+}
+
+// Once the BundleDeployments carry the pin again, a paused HelmOp is no
+// longer held, so the next render unpauses it.
+func TestVerifyBundleVersions_PausedComponentWithThePinIsReleased(t *testing.T) {
+	f := newBVCFixture(t, bvcHelmOp{ns: bvcLocal, statusVersion: bvcPinned, bundleVersion: strPtr(bvcPinned), paused: true,
+		bds: []bvcBD{{version: bvcPinned, applied: true}}})
+	f.verify(t)
+	if cond := f.condition(); cond == nil || cond.Status != metav1.ConditionFalse {
+		t.Fatalf("condition = %+v, want False", cond)
+	}
+	held, err := f.r.holdHelmOp(context.Background(), f.w, bvcLocal, bvcName)
+	if err != nil || held {
+		t.Fatalf("holdHelmOp = %v, %v; want false, nil", held, err)
+	}
+}
+
+// With several clusters, the latest unpinned deployment decides: a Retry
+// made before it does not approve its downgrade.
+func TestVerifyBundleVersions_LatestUnpinnedDeploymentDecides(t *testing.T) {
+	f := newBVCFixture(t, bvcHelmOp{ns: bvcLocal, statusVersion: bvcPinned, bundleVersion: strPtr(""), fsg: 1, bundleFSG: 1, epoch: 1,
+		bds: []bvcBD{{version: "", applied: true}, {version: "", applied: true, fsg: 1}}})
+	f.verify(t)
+	if cond := f.condition(); cond == nil || cond.Reason != reasonUnpinnedChartDeployed {
+		t.Fatalf("condition = %+v, want %s", cond, reasonUnpinnedChartDeployed)
 	}
 }
