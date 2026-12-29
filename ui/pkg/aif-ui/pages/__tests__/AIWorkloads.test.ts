@@ -284,10 +284,12 @@ describe('AI workloads operator banner', () => {
 describe('AI workloads minimum safe version', () => {
   const bp = (version: string, rollback?: 'Disabled') => ({ metadata: { name: `rag-${ version }` }, spec: { version, rollback, components: [] } });
   const blueprints = [bp('3.0.0'), bp('2.0.0', 'Disabled'), bp('1.0.0')];
-  const workload = (version: string, deployed: string, minimumSafeVersion?: string) => ({
+  const workload = (version: string, deployed: string, minimumSafeVersion?: string, conditions?: unknown[]) => ({
     metadata: { name: 'rag', namespace: 'ns' },
     spec:     { displayName: 'RAG', targetNamespace: 't', source: { sourceType: 'Blueprint', blueprint: { name: 'rag', version } } },
-    status:   { phase: 'Running', deployedSource: { version: deployed, renderDigest: 'd', certifiedAt: '' }, minimumSafeVersion },
+    status:   {
+      phase: 'Running', deployedSource: { version: deployed, renderDigest: 'd', certifiedAt: '' }, minimumSafeVersion, conditions,
+    },
   });
 
   beforeEach(() => {
@@ -313,6 +315,25 @@ describe('AI workloads minimum safe version', () => {
     const wrapper = await mountWorkloads();
 
     expect(rollbackButton(wrapper).attributes('disabled')).toBeUndefined();
+  });
+
+  const retryButton = (wrapper: ReturnType<typeof mount>) => wrapper.findAll('button').find((b) => b.text().includes('Retry'));
+  const unpinned = { type: 'BundleVersionMismatch', status: 'True', reason: 'UnpinnedChartDeployed' };
+
+  it('offers Retry on a running workload whose components wait for a Retry to restore their pinned charts', async() => {
+    vi.mocked(listAIWorkloads).mockResolvedValue({ items: [workload('3.0.0', '3.0.0', undefined, [unpinned])] } as any);
+    const wrapper = await mountWorkloads();
+
+    expect(retryButton(wrapper)).toBeDefined();
+  });
+
+  it('does not offer Retry on a running workload otherwise', async() => {
+    const pending = { ...unpinned, reason: 'BundleVersionRepairPending' };
+
+    vi.mocked(listAIWorkloads).mockResolvedValue({ items: [workload('3.0.0', '3.0.0', undefined, [pending])] } as any);
+    const wrapper = await mountWorkloads();
+
+    expect(retryButton(wrapper)).toBeUndefined();
   });
 
   it('disables upgrade targets the operator would refuse', async() => {

@@ -175,7 +175,7 @@ func buildEmbeddedChartBundle(bundleName, namespace, fingerprint string, tgz []b
 		// Fleet post-renders the chart with the kustomization under this dir.
 		_ = unstructured.SetNestedMap(b.Object, map[string]any{"dir": overlay.Dir}, "spec", "kustomize")
 	}
-	if epoch > 0 {
+	if renderForceSyncGeneration(epoch) {
 		// Same as the HelmOp path: a Retry bumps the epoch, which forces Fleet to
 		// re-sync and lets retrySyncSettled observe syncGeneration >= epoch.
 		_ = unstructured.SetNestedField(b.Object, epoch, "spec", "forceSyncGeneration")

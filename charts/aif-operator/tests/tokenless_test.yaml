@@ -34,6 +34,18 @@ tests:
             apiGroups: [monitoring.coreos.com]
             resources: [servicemonitors]
             verbs: [get, delete]
+  - it: the operator can record events on workloads in any namespace
+    template: templates/rbac/manager-role.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [events]
+            verbs: [create, patch]
   - it: reused legacy token and CA values never render a credential Secret
     template: templates/secrets.yaml
     set:

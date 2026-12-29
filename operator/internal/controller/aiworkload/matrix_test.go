@@ -102,7 +102,7 @@ func TestBuildComponentMatrix(t *testing.T) {
 	r := &AIWorkloadReconciler{Client: cl, Scheme: cl.Scheme()}
 	w := &aiplatformv1alpha1.AIWorkload{}
 
-	cells, err := r.buildComponentMatrix(ctx, w, keys, digests)
+	cells, err := r.buildComponentMatrix(ctx, w, keys, digests, nil)
 	if err != nil {
 		t.Fatalf("buildComponentMatrix failed: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestBuildComponentMatrix_MissingBDIsPending(t *testing.T) {
 
 	r := &AIWorkloadReconciler{Client: cl, Scheme: cl.Scheme()}
 
-	cells, err := r.buildComponentMatrix(ctx, w, keys, digests)
+	cells, err := r.buildComponentMatrix(ctx, w, keys, digests, nil)
 	if err != nil {
 		t.Fatalf("buildComponentMatrix failed: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestBuildComponentMatrix_CarriesReleaseName(t *testing.T) {
 	cl := fakeClient(w)
 	r := &AIWorkloadReconciler{Client: cl, Scheme: cl.Scheme()}
 
-	cells, err := r.buildComponentMatrix(ctx, w, keys, digests)
+	cells, err := r.buildComponentMatrix(ctx, w, keys, digests, nil)
 	if err != nil {
 		t.Fatalf("buildComponentMatrix failed: %v", err)
 	}
@@ -284,7 +284,7 @@ func TestBuildComponentMatrix_FleetClusterNameDiffersFromManagementID(t *testing
 	}
 
 	r := &AIWorkloadReconciler{Client: cl, Scheme: cl.Scheme()}
-	cells, err := r.buildComponentMatrix(ctx, w, keys, digests)
+	cells, err := r.buildComponentMatrix(ctx, w, keys, digests, nil)
 	if err != nil {
 		t.Fatalf("buildComponentMatrix failed: %v", err)
 	}
@@ -296,5 +296,84 @@ func TestBuildComponentMatrix_FleetClusterNameDiffersFromManagementID(t *testing
 	}
 	if got := phaseFromCells(cells); got != aiplatformv1alpha1.AIWorkloadPhaseRunning {
 		t.Errorf("phase = %s, want Running", got)
+	}
+}
+
+// matrixBundle creates a render-current Bundle ns/name at digest and a
+// BundleDeployment on the local cluster that applied its deployment in state.
+func matrixBundle(t *testing.T, cl client.Client, ns, name, digest, state, message string) {
+	t.Helper()
+	ctx := context.Background()
+	b := &unstructured.Unstructured{Object: map[string]any{}}
+	b.SetGroupVersionKind(bundleGVK)
+	b.SetName(name)
+	b.SetNamespace(ns)
+	b.SetLabels(map[string]string{renderDigestLabel: renderDigestLabelValue(digest)})
+	if err := cl.Create(ctx, b); err != nil {
+		t.Fatalf("create Bundle: %v", err)
+	}
+	_ = unstructured.SetNestedField(b.Object, b.GetGeneration(), "status", "observedGeneration")
+	if err := cl.Update(ctx, b); err != nil {
+		t.Fatalf("update Bundle: %v", err)
+	}
+	o := bd("s1", "s1", state)
+	o.SetName(name + "-local")
+	o.SetNamespace(ns)
+	o.SetLabels(map[string]string{"fleet.cattle.io/bundle-name": name, "fleet.cattle.io/bundle-namespace": ns, "fleet.cattle.io/cluster": "local"})
+	if message != "" {
+		_ = unstructured.SetNestedField(o.Object, message, "status", "display", "message")
+	}
+	if err := cl.Create(ctx, o); err != nil {
+		t.Fatalf("create BundleDeployment: %v", err)
+	}
+}
+
+// A held component is paused in Fleet, whose agent then stops updating its
+// status: its cells say why instead of showing the last status reported, and
+// stay Pending so the workload needs attention. A failure is still shown as
+// such, and components that are not held are unaffected.
+func TestBuildComponentMatrix_HeldComponentsSayWhy(t *testing.T) {
+	ctx := context.Background()
+	const digest, heldMsg = "sha256:current", "held message"
+	names := map[string]string{
+		"held":   blueprintBundleName("mx", "held"),
+		"failed": blueprintBundleName("mx", "failed"),
+		"free":   blueprintBundleName("mx", "free"),
+	}
+	cl := fakeClient()
+	matrixBundle(t, cl, bvcLocal, names["held"], digest, "Ready", "")
+	matrixBundle(t, cl, bvcLocal, names["failed"], digest, "ErrApplied", "install failed")
+	matrixBundle(t, cl, bvcLocal, names["free"], digest, "Ready", "")
+	keys := make([]HelmOpKey, 0, len(names))
+	digests := map[string]string{}
+	for c, n := range names {
+		keys = append(keys, HelmOpKey{Namespace: bvcLocal, Name: n, ComponentChartName: c, ExpectedClusters: 1})
+		digests[bvcLocal+"/"+n] = digest
+	}
+	held := map[string]string{
+		bvcLocal + "/" + names["held"]:   heldMsg,
+		bvcLocal + "/" + names["failed"]: heldMsg,
+	}
+
+	r := &AIWorkloadReconciler{Client: cl, Scheme: cl.Scheme()}
+	cells, err := r.buildComponentMatrix(ctx, &aiplatformv1alpha1.AIWorkload{}, keys, digests, held)
+	if err != nil {
+		t.Fatalf("buildComponentMatrix: %v", err)
+	}
+	want := map[string]struct {
+		phase aiplatformv1alpha1.AIWorkloadClusterPhase
+		msg   string
+	}{
+		"held":   {aiplatformv1alpha1.AIWorkloadClusterPhasePending, heldMsg},
+		"failed": {aiplatformv1alpha1.AIWorkloadClusterPhaseFailed, "install failed"},
+		"free":   {aiplatformv1alpha1.AIWorkloadClusterPhaseRunning, ""},
+	}
+	if len(cells) != len(want) {
+		t.Fatalf("cells = %+v, want %d", cells, len(want))
+	}
+	for _, c := range cells {
+		if w := want[c.ComponentName]; c.Phase != w.phase || c.Message != w.msg {
+			t.Errorf("%s cell = %s %q, want %s %q", c.ComponentName, c.Phase, c.Message, w.phase, w.msg)
+		}
 	}
 }

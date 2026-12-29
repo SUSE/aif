@@ -283,10 +283,12 @@ func (r *AIWorkloadReconciler) reconcileBlueprintStatus(ctx context.Context, w *
 	if err := r.cleanupStaleHelmOps(ctx, w, keys, legacyBundles); err != nil {
 		return ctrl.Result{}, false, err
 	}
+	// Repair Bundles Fleet generated without a chart version (see verifyBundleVersions).
+	versionResync, heldCells := r.bundleVersionResync(ctx, w, keys)
 	// Prune baselines to match current desired HelmOp UIDs.
 	desiredUIDs := r.collectDesiredHelmOpUIDs(ctx, keys)
 	w.Status.RenderBaselines = pruneRenderBaselines(w.Status.RenderBaselines, desiredUIDs)
-	cells, err := r.buildComponentMatrix(ctx, w, keys, expectedDigests)
+	cells, err := r.buildComponentMatrix(ctx, w, keys, expectedDigests, heldCells)
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
@@ -327,14 +329,14 @@ func (r *AIWorkloadReconciler) reconcileBlueprintStatus(ctx context.Context, w *
 		if len(held) > 0 {
 			msg += " " + heldConditionMessage(held, cells)
 		}
-		return ctrl.Result{RequeueAfter: r.markSwitching(w, msg)}, true, nil
+		return soonerRequeue(ctrl.Result{RequeueAfter: r.markSwitching(w, msg)}, ctrl.Result{RequeueAfter: versionResync}), true, nil
 	}
 	if len(held) > 0 {
 		setCondition(&w.Status.Conditions, conditionTypeReady, metav1.ConditionFalse, "WaitingForDependencies", truncateForCondition(heldConditionMessage(held, cells)), w.Generation)
-		return ctrl.Result{RequeueAfter: dependencyHoldRequeue}, true, nil
+		return soonerRequeue(ctrl.Result{RequeueAfter: dependencyHoldRequeue}, ctrl.Result{RequeueAfter: versionResync}), true, nil
 	}
 	setCondition(&w.Status.Conditions, conditionTypeReady, metav1.ConditionTrue, reasonReconciled, "Component bundles reconciled", w.Generation)
-	return ctrl.Result{}, true, nil
+	return ctrl.Result{RequeueAfter: versionResync}, true, nil
 }
 
 // validateDependsOn rejects unknown/self/duplicate references and dependency
@@ -346,8 +348,22 @@ func validateDependsOn(bp *aiplatformv1alpha1.Blueprint) error {
 	return blueprintdeps.ValidateComponents(bp.Spec.Components)
 }
 
+// renderForceSyncGeneration reports whether a rendered HelmOp (or embedded-chart
+// Bundle) should carry spec.forceSyncGeneration for the given retry epoch. Fleet
+// declares the field with omitempty and writes the whole HelmOp back when it adds
+// its finalizer, so an explicit 0 is dropped there; re-applying it would change
+// the spec right after creation, while Fleet is still resolving the chart
+// version, and a Fleet reconcile that reads a stale cached status then writes the
+// Bundle without a chart version (the agent installs the newest chart instead of
+// the pinned one). Omitting the field at 0 is equivalent for Fleet and keeps the
+// applied spec stable. The epoch never decreases, so once set the field stays set.
+func renderForceSyncGeneration(epoch int64) bool {
+	return epoch > 0
+}
+
 // retryEpochValue reads the durable retry-epoch counter (default 0). Every desired HelmOp is
-// rendered with spec.forceSyncGeneration = this value so completing a retry never resets it.
+// rendered with spec.forceSyncGeneration = this value (omitted while it is 0) so completing a
+// retry never resets it.
 func (r *AIWorkloadReconciler) retryEpochValue(w *aiplatformv1alpha1.AIWorkload) int64 {
 	if w.Annotations == nil {
 		return 0
@@ -864,13 +880,28 @@ func (r *AIWorkloadReconciler) ensureBlueprintHelmOp(
 		// forceSyncGeneration lives at the HelmOp spec top level (HelmOpSpec embeds
 		// BundleSpec→BundleDeploymentOptions inline), NOT under spec.helm — Fleet's HelmOp
 		// schema declares spec.forceSyncGeneration and rejects spec.helm.forceSyncGeneration.
-		_ = unstructured.SetNestedField(ho.Object, epoch, "spec", "forceSyncGeneration")
+		// Omitted at epoch 0 (see renderForceSyncGeneration).
+		if renderForceSyncGeneration(epoch) {
+			_ = unstructured.SetNestedField(ho.Object, epoch, "spec", "forceSyncGeneration")
+		}
 		_ = unstructured.SetNestedSlice(ho.Object, pair.targets, "spec", "targets")
 		if dependsOn != nil {
 			_ = unstructured.SetNestedSlice(ho.Object, dependsOn, "spec", "dependsOn")
 		}
 		if repoInfo.ClientSecret != "" {
 			_ = unstructured.SetNestedField(ho.Object, repoInfo.ClientSecret, "spec", "helmSecretName")
+		}
+
+		// Pause the HelmOp in Fleet while its cluster may run a newer chart than
+		// the pin and deploying the pin would downgrade that chart (see holdHelmOp).
+		held, err := r.holdHelmOp(ctx, w, pair.ns, bundleName)
+		if err != nil {
+			return "", fmt.Errorf("check HelmOp %s/%s for an unpinned chart: %w", pair.ns, bundleName, err)
+		}
+		if held {
+			log.FromContext(ctx).Info("Pausing HelmOp: an unpinned chart was installed and deploying the pin would downgrade the chart",
+				"namespace", pair.ns, "name", bundleName)
+			_ = unstructured.SetNestedField(ho.Object, true, "spec", "paused")
 		}
 
 		if err := r.Patch(ctx, ho, client.Apply,
@@ -1556,9 +1587,6 @@ func (r *AIWorkloadReconciler) ensureBlueprintGitFile(
 			"defaultNamespace": ns,
 			"helm":             helmSpec,
 			"targets":          pair.targets,
-			// forceSyncGeneration lives at the HelmOp spec top level (not under spec.helm) —
-			// Fleet's HelmOp schema declares spec.forceSyncGeneration.
-			"forceSyncGeneration": epoch,
 			"labels": map[string]any{
 				renderDigestLabel: renderDigestLabelValue(digest),
 				workloadUIDLabel:  string(w.UID),
@@ -1566,6 +1594,12 @@ func (r *AIWorkloadReconciler) ensureBlueprintGitFile(
 		}
 		if repoInfo.ClientSecret != "" {
 			helmOpSpec["helmSecretName"] = repoInfo.ClientSecret
+		}
+		// forceSyncGeneration lives at the HelmOp spec top level (not under spec.helm) —
+		// Fleet's HelmOp schema declares spec.forceSyncGeneration. Omitted at epoch 0
+		// (see renderForceSyncGeneration).
+		if renderForceSyncGeneration(epoch) {
+			helmOpSpec["forceSyncGeneration"] = epoch
 		}
 		if dependsOn != nil {
 			helmOpSpec["dependsOn"] = dependsOn
@@ -2002,12 +2036,15 @@ func digestReleaseName(c aiplatformv1alpha1.BlueprintComponent) string {
 
 // buildComponentMatrix returns one sorted (component, cluster) cell per desired HelmOp key,
 // render-gated on the parent Bundle. A missing BundleDeployment for an expected cluster yields
-// a Pending cell (never absent).
+// a Pending cell (never absent). held maps the "<namespace>/<name>" of components paused in
+// Fleet (see verifyBundleVersions) to the message their cells carry instead of the last status
+// their agents reported; such cells stay Pending unless they report a failure.
 func (r *AIWorkloadReconciler) buildComponentMatrix(
 	ctx context.Context,
 	w *aiplatformv1alpha1.AIWorkload,
 	keys []HelmOpKey,
 	expectedDigests map[string]string,
+	held map[string]string,
 ) ([]aiplatformv1alpha1.AIWorkloadComponentStatus, error) {
 	cells := []aiplatformv1alpha1.AIWorkloadComponentStatus{}
 	epoch := r.retryEpochValue(w)
@@ -2055,6 +2092,9 @@ func (r *AIWorkloadReconciler) buildComponentMatrix(
 				msg, _, _ = unstructured.NestedString(bd.Object, "status", "display", "message")
 			case aiplatformv1alpha1.AIWorkloadClusterPhasePending:
 				msg = pendingFailureMessage(bd, current)
+			}
+			if heldMsg, ok := held[k.Namespace+"/"+k.Name]; ok && phase != aiplatformv1alpha1.AIWorkloadClusterPhaseFailed {
+				phase, msg = aiplatformv1alpha1.AIWorkloadClusterPhasePending, heldMsg
 			}
 			rev, _, _ := unstructured.NestedString(bd.Object, "status", "appliedDeploymentID")
 			cells = append(cells, aiplatformv1alpha1.AIWorkloadComponentStatus{
