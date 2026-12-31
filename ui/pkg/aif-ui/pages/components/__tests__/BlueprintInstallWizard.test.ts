@@ -377,6 +377,14 @@ describe('Inference Endpoint telemetry', () => {
           'litellm_request_total_latency_metric',
         ],
         include_labels: ['requested_model'],
+      }, {
+        group: 'requests',
+        metrics: ['litellm_proxy_total_requests_metric'],
+        include_labels: ['requested_model', 'status_code'],
+      }, {
+        group: 'volume',
+        metrics: ['litellm_proxy_failed_requests_metric', 'litellm_total_tokens_metric', 'litellm_spend_metric'],
+        include_labels: ['requested_model'],
       }],
     } } } },
   ];
@@ -490,7 +498,9 @@ describe('Inference Endpoint telemetry', () => {
     await button(wrapper, 'Save').trigger('click');
     await flushPromises();
     expect(vi.mocked(updateAIWorkload).mock.calls[0][2].componentValues).toEqual(active);
+    expect(wrapper.text()).not.toContain('can restart');
     await wrapper.get('.target-telemetry select').setValue('off');
+    expect(wrapper.text()).toContain('can restart');
     await button(wrapper, 'Save').trigger('click');
     await flushPromises();
     expect(vi.mocked(updateAIWorkload).mock.calls[1][2].componentValues).toBeUndefined();

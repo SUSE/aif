@@ -51,6 +51,12 @@ tests:
           path: spec.components[1].values.proxy_config.model_list[0].litellm_params.api_base
           value: http://vllm-stack-router-service:80/v1
       - equal:
+          path: spec.components[0].values.servingEngineSpec.modelSpec[0].podLabels["suse.ai.product"]
+          value: vllm
+      - equal:
+          path: spec.components[1].values.podLabels["suse.ai.product"]
+          value: litellm
+      - equal:
           path: spec.components[0].values.aifTelemetry.metrics
           value: false
       - equal:

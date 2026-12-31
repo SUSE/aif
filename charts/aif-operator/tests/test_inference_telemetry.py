@@ -104,7 +104,21 @@ class InferenceTelemetry(unittest.TestCase):
                                         "litellm_request_total_latency_metric",
                                     ],
                                     "include_labels": ["requested_model"],
-                                }
+                                },
+                                {
+                                    "group": "requests",
+                                    "metrics": ["litellm_proxy_total_requests_metric"],
+                                    "include_labels": ["requested_model", "status_code"],
+                                },
+                                {
+                                    "group": "volume",
+                                    "metrics": [
+                                        "litellm_proxy_failed_requests_metric",
+                                        "litellm_total_tokens_metric",
+                                        "litellm_spend_metric",
+                                    ],
+                                    "include_labels": ["requested_model"],
+                                },
                             ],
                         }
                     }
@@ -154,6 +168,10 @@ class InferenceTelemetry(unittest.TestCase):
         for role, deployment in zip(roles, deployments):
             container = deployment["spec"]["template"]["spec"]["containers"][0]
             args = container.get("args", [])
+            labels = deployment["spec"]["template"]["metadata"]["labels"]
+            self.assertEqual(
+                labels.get("suse.ai.product"), "vllm" if role == "serving-engine" else None
+            )
             flags = [a for a in args if a.startswith("--otel-")]
             if traces and role == "router":
                 self.assertCountEqual(flags, ["--otel-endpoint", "--otel-service-name"])
@@ -231,11 +249,21 @@ class InferenceTelemetry(unittest.TestCase):
                     "litellm_request_total_latency_metric_bucket",
                 ):
                     self.assertTrue(re.fullmatch(rule["regex"], metric_name))
-                self.assertFalse(
-                    re.fullmatch(
-                        rule["regex"], "litellm_proxy_total_requests_metric_total"
-                    )
-                )
+                for family in (
+                    "litellm_proxy_total_requests_metric",
+                    "litellm_proxy_failed_requests_metric",
+                    "litellm_total_tokens_metric",
+                    "litellm_spend_metric",
+                ):
+                    for suffix in ("", "_total"):
+                        self.assertRegex(family + suffix, "^" + rule["regex"] + "$")
+                for unwanted in (
+                    "litellm_proxy_total_requests_metric_created",
+                    "litellm_remaining_budget_metric",
+                    "litellm_tokens_metric_total",
+                    "litellm_input_cached_tokens_metric_total",
+                ):
+                    self.assertIsNone(re.fullmatch(rule["regex"], unwanted))
 
     def check_proxy_monitor(self, endpoint, labels):
         self.assertEqual(
@@ -263,6 +291,13 @@ class InferenceTelemetry(unittest.TestCase):
         for enabled in (False, True):
             patch = self.contract["metrics"]["litellm"] if enabled else {}
             docs = render("LITELLM_CHART", self.components["litellm"], patch)
+            (proxy_deploy,) = [
+                d for d in objects(docs, "Deployment") if d["metadata"]["name"] == "litellm"
+            ]
+            self.assertEqual(
+                proxy_deploy["spec"]["template"]["metadata"]["labels"]["suse.ai.product"],
+                "litellm",
+            )
             self.assertEqual(objects(docs, "ServiceMonitor"), [])
             (svc,) = [
                 s

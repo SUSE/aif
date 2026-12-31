@@ -7,7 +7,7 @@ import type { TelemetryTarget } from '../services/telemetry-discovery';
 const annotation = 'ai-factory.suse.com/telemetry';
 const engineChart = 'vllm-stack';
 const callbacks = ['detect_prompt_injection', 'prometheus'];
-const prometheusMetrics = [{
+const inferenceMetrics = {
   group: 'inference',
   metrics: [
     'litellm_deployment_total_requests',
@@ -17,7 +17,26 @@ const prometheusMetrics = [{
     'litellm_request_total_latency_metric',
   ],
   include_labels: ['requested_model'],
-}];
+};
+const prometheusMetrics = [
+  inferenceMetrics,
+  {
+    group: 'requests',
+    metrics: ['litellm_proxy_total_requests_metric'],
+    include_labels: ['requested_model', 'status_code'],
+  },
+  {
+    group: 'volume',
+    metrics: ['litellm_proxy_failed_requests_metric', 'litellm_total_tokens_metric', 'litellm_spend_metric'],
+    include_labels: ['requested_model'],
+  },
+];
+
+// Lists replace user values in Helm. Only migrate the exact earlier profile
+// when the workload already has the Factory scrape switch enabled.
+function managedMetrics(config: unknown, existing: boolean): boolean {
+  return isEqual(config, prometheusMetrics) || (existing && isEqual(config, [inferenceMetrics]));
+}
 
 // v1 accepts just these fields. A catalog annotation must never be a way to
 // apply arbitrary Helm values or redirect telemetry to an external address.
@@ -88,7 +107,7 @@ export function telemetryPlan(choice: TelemetryChoice, values: ComponentValueOve
   // callbacks, a hand-written monitor, or a separately configured exporter.
   const conflict = !!((auto && ((existing && !metrics) || (current && !endpoint))) ||
     (metrics && (vllm?.extraObjects !== undefined || proxy?.serviceMonitor?.enabled ||
-      (settings?.prometheus_metrics_config !== undefined && !isEqual(settings.prometheus_metrics_config, prometheusMetrics)) ||
+      (settings?.prometheus_metrics_config !== undefined && !managedMetrics(settings.prometheus_metrics_config, existing)) ||
       settings?.require_auth_for_metrics_endpoint === false || proxy?.fullnameOverride || proxy?.nameOverride ||
       (proxy?.service?.port !== undefined && proxy.service.port !== 4000) ||
       (settings?.callbacks !== undefined && !isEqual(settings.callbacks, callbacks) && !isEqual(settings.callbacks, [callbacks[0]])))) ||
@@ -112,11 +131,11 @@ export function applyTelemetry(values: ComponentValueOverride[], choice: Telemet
   if (vllm?.aifTelemetry?.metrics === true && !plan.metrics) {
     delete vllm.aifTelemetry.metrics;
     if (!Object.keys(vllm.aifTelemetry).length) delete vllm.aifTelemetry;
-    if (Array.isArray(litellm?.callbacks) && litellm.callbacks.includes('prometheus')) {
-      litellm.callbacks = litellm.callbacks.filter((c: string) => c !== 'prometheus');
-      if (isEqual(litellm.callbacks, [callbacks[0]])) delete litellm.callbacks;
+    if (isEqual(litellm?.callbacks, callbacks) &&
+        (litellm.prometheus_metrics_config === undefined || managedMetrics(litellm.prometheus_metrics_config, true))) {
+      delete litellm.callbacks;
       if (litellm.require_auth_for_metrics_endpoint === true) delete litellm.require_auth_for_metrics_endpoint;
-      if (isEqual(litellm.prometheus_metrics_config, prometheusMetrics)) delete litellm.prometheus_metrics_config;
+      delete litellm.prometheus_metrics_config;
       if (proxy && !Object.keys(litellm).length) delete proxy.proxy_config.litellm_settings;
       if (proxy && !Object.keys(proxy.proxy_config).length) delete proxy.proxy_config;
     }

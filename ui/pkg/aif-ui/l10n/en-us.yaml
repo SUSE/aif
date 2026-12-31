@@ -682,6 +682,7 @@ suseai:
     custom: 'Configure'
     off: 'Off'
     keep: 'Keep current settings'
+    rollout: 'Changing collection settings can restart the router or LiteLLM pods. Verify telemetry after the rollout.'
     description: 'Automatic mode enables available signals on each cluster. Verify delivery after installation.'
     multi: 'This deployment shares settings across destinations. Manage its telemetry through component values.'
     metrics: 'vLLM and LiteLLM metrics'

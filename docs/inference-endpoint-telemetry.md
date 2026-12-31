@@ -7,6 +7,12 @@ monitors and sends no router traces. A destination can provide metrics,
 router traces, both, or neither. The workload never installs a collector
 or backend. The shared receiver owns the export credentials.
 
+Use a shared SUSE Observability Agent in each destination and trust boundary.
+The Agent scraper reads the ServiceMonitors and its telemetry gateway accepts
+router traces. A separate management-cluster inventory can describe placement
+and rollout even when application collection is off. Verify delivery per
+workload and pod, independently of the phase reported by AI Factory.
+
 ## Upgrading an existing workload
 
 Back up the PostgreSQL volume `data-litellm-postgresql-0` and retain the
@@ -56,7 +62,9 @@ the cluster. Choose Off if the network does not meet that requirement.
 Installation creates an independent AIWorkload for each selected cluster.
 Manage defaults to **Keep current settings**. For a pre-existing AIWorkload
 spanning multiple clusters, edit shared values in Configuration. No single
-cluster's endpoint is projected onto the others.
+cluster's endpoint is projected onto the others. Changing the selection can
+roll the router and LiteLLM pods. Wait for reconciliation before checking
+the replacement pods.
 
 ## Applying the annotation
 
@@ -77,7 +85,10 @@ label on a user-supplied Blueprint does not establish provenance.
    entries. Preserve unrelated settings. Lists replace existing lists, so
    check custom callbacks and `vllm-stack.extraObjects` for conflicts first. The
    stock callback list retains `detect_prompt_injection`. Never overwrite a
-   customized list silently.
+   customized list silently. Keep existing deployments unchanged by default.
+   Enabling metrics on a workload with the Factory scrape switch and the
+   earlier, unmodified five-family list upgrades it to the nine-family list.
+   Off recognizes both versions of the managed list.
 4. To turn a signal off, restore the prior values at its managed paths or
    remove only the overrides that the integration added. Preserve subsequent
    manual changes. Keep the metrics patches for both components together.
@@ -96,21 +107,33 @@ changes Deployment selectors. The LiteLLM chart's own monitor stays off.
 
 Require the `monitoring.coreos.com/v1` ServiceMonitor CRD, a single scraper
 that selects these monitors and a trusted application namespace. A gateway
-listening on OTLP alone cannot scrape them. For SUSE Observability Agent
-1.7.71, check OTel Prometheus scraping and the Target Allocator selectors.
-List the application namespace in
-`otel.prometheusScraping.targetAllocator.prometheusCR.secretNamespaces`.
-The allocator needs a Role and RoleBinding there and mTLS for credential
-delivery to scrapers. Confirm that the scraper supports ServiceMonitor
-`authorization.credentials` without asking the wizard to read a Secret.
+listening on OTLP alone cannot scrape them. With SUSE Observability Agent
+1.9.19, enable the [telemetry gateway](https://documentation.suse.com/cloudnative/suse-observability/latest/en/setup/otel/telemetry-gateway.html)
+for traces and [Prometheus scraping](https://documentation.suse.com/cloudnative/suse-observability/latest/en/use/metrics/k8s-otel-prometheus-scraping.html)
+for metrics. Under `otel.prometheusScraping.targetAllocator.prometheusCR`,
+include the application namespace in `allowNamespaces` and `secretNamespaces`
+and match the ServiceMonitor label. Set up allocator mTLS and the required
+Role and RoleBinding in that namespace. Secret list and watch permissions
+can expose other Secrets in the same namespace. Limit the allocator to
+trusted namespaces and verify `authorization.credentials` support.
 
 The platform owner provisions `litellm-metrics` (entry `key`) in the application
-namespace and authorizes the scraper to read it. Use a credential accepted by
-LiteLLM for metrics. The monitor references it as a bearer credential and
+namespace. Use a dedicated LiteLLM virtual key restricted to the `/metrics`
+and `/metrics/` routes. Keep the master key and observability ingestion
+credentials out of this Secret. The monitor uses bearer authentication and
 disables redirects. No credential belongs in component values or UI discovery.
 Require a protected path to the HTTP endpoint. Allocator mTLS only covers
 credential delivery. Never fall back to anonymous scraping. Do not enable
 auto-discovery of other Services with this credential.
+
+Check that a dedicated key receives 200 for `/metrics/`, that unauthenticated
+and invalid requests receive 401 and that the metrics key cannot perform
+inference or list models. For a new proxy, provision the key after initial
+startup and enable metrics through Manage once the protected endpoint works.
+Verify the current pod's `up` and a changing application counter after
+rotation. An in-place Secret change left the previous credential in the
+allocator during a test with Agent 1.9.19. Check both allocator and scraper
+reloads before revoking the previous key. Do not rely on automatic rotation.
 
 **Validate the pinned chart and image before automatic activation.**
 The Blueprint sets the LiteLLM image to `registry.suse.com/ai/containers/litellm:v1.106.4`.
@@ -138,24 +161,45 @@ There is no LiteLLM or engine tracing callback in this profile.
 Scrapes keep selected numeric series, use the Service name as `job` and the
 pod UID as `instance`, and label the product with `suse_ai_product`.
 
-The LiteLLM profile exports deployment attempts and failures, input and
-output tokens, and request latency. It limits application labels to
-`requested_model`. Check that aliases are safe to export. Verify the
-actual labels after any image change. A metric name filter alone cannot
-remove client IPs, user, team or API key metadata.
+The Blueprint labels the bundled engine and proxy pods with
+`suse.ai.product` (`vllm` and `litellm` respectively). These static identity
+labels survive Off. When replacing `servingEngineSpec.modelSpec`, include
+`podLabels: {suse.ai.product: vllm}` on each model entry. Verify that
+Kubernetes enrichment promotes the label to
+the OTLP resource. A point label alone cannot classify the service.
+Preserve the cluster and namespace, and scope `service.namespace` by
+destination when services have identical names.
 
-Count model attempts with `litellm_deployment_total_requests_total` at
-the scrape endpoint, filtered to the model. Proxy request counters can
-include other routes. Compare the attempt count with `vllm:request_success_total`
-for successful engine requests. Retries and fallback can change their ratio.
-Check names in the destination before writing queries. The OTLP path can
-normalize the first counter to `litellm_deployment_requests_total`.
+## LiteLLM metric contract
 
-For the SUSE AI extension, verify the corresponding OTLP resource attributes on the
-shared pipeline. A metric label alone does not establish `suse.ai.product`.
-Keep the observed Kubernetes namespace and cluster, and scope
-`service.namespace` by destination when services have identical names.
-Verify model attribution and service relationships separately.
+The nine families are selected at the proxy and filtered again at the
+ServiceMonitor. All groups permit `requested_model`. The proxy request
+counter also permits `status_code`. Histogram buckets carry `le`. Review
+model aliases and check the emitted labels after image changes. Do not
+export client IPs, users, teams or API key metadata.
+
+| LiteLLM configuration | Observed SUSE Observability series | Purpose |
+| --- | --- | --- |
+| `litellm_deployment_total_requests` | `litellm_deployment_requests_total` | Model attempts |
+| `litellm_deployment_failure_responses` | `litellm_deployment_failure_responses_total` | Failed model attempts |
+| `litellm_input_tokens_metric` | `litellm_input_tokens_metric_total` | Input tokens |
+| `litellm_output_tokens_metric` | `litellm_output_tokens_metric_total` | Output tokens |
+| `litellm_request_total_latency_metric` | `litellm_request_total_latency_metric_bucket`, `_sum` and `_count` | Request duration |
+| `litellm_proxy_total_requests_metric` | `litellm_proxy_requests_metric_total` | Proxy requests by outcome |
+| `litellm_proxy_failed_requests_metric` | `litellm_proxy_failed_requests_metric_total` | Proxy failures |
+| `litellm_total_tokens_metric` | `litellm_tokens_metric_total` | Total token throughput |
+| `litellm_spend_metric` | `litellm_spend_metric_total` | Spend reported by the proxy |
+
+The table reflects normalization on the tested Agent path. Scrape filters
+match the original names before normalization. Proxy traffic can include
+non-model routes. Retries and fallbacks affect deployment counters. Compare
+`litellm_deployment_total_requests_total` at the scrape endpoint with
+`vllm:request_success_total` for a known model and request window.
+
+In a single-target pilot these families populated all eight panels in
+SUSE AI 3.1.0 **Gateway & spend**. A zero spend value is inconclusive without
+known pricing. The router exported spans. Client trace continuity through
+LiteLLM still requires verification.
 
 ## Offline checks and acceptance
 

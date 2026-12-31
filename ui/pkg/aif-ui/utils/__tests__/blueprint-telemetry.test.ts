@@ -21,6 +21,27 @@ describe('Inference Endpoint Helm overrides', () => {
     expect(applyTelemetry(enabled, auto)).toEqual(enabled);
   });
 
+  it('preserves the previous five metrics until explicitly managed and can turn them off', () => {
+    const full = applyTelemetry([], auto);
+    const previous = structuredClone(full);
+    const groups = previous[1].values?.proxy_config.litellm_settings.prometheus_metrics_config;
+    groups.splice(1);
+    expect(groups[0].metrics).toHaveLength(5);
+    expect(applyTelemetry(previous, { ...auto, mode: 'keep' })).toBe(previous);
+    expect(applyTelemetry(previous, auto)).toEqual(full);
+    expect(groups).toHaveLength(1);
+    expect(applyTelemetry(previous, { ...auto, mode: 'off' })).toEqual([]);
+    expect(telemetryPlan(auto, [previous[1]]).conflict).toBe(true);
+  });
+
+  it('leaves a customized metric list and its authentication intact when removing managed monitors', () => {
+    const values = applyTelemetry([], auto);
+    const settings = values[1].values?.proxy_config.litellm_settings;
+    settings.prometheus_metrics_config[0].metrics.push('custom_metric');
+    expect(telemetryPlan(auto, values).conflict).toBe(true);
+    expect(applyTelemetry(values, { ...auto, mode: 'off' })).toEqual([values[1]]);
+  });
+
   it('never enables an unconfirmed protected scrape in automatic mode', () => {
     const choice = { ...auto, result: { traces: 'ready' as const, endpoint: auto.result?.endpoint, metrics: 'confirm' as const } };
     expect(applyTelemetry([], choice)).toEqual([

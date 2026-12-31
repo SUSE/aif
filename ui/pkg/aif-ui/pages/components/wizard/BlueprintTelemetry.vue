@@ -24,6 +24,7 @@ const labels = computed(() => ({
   custom: t('suseai.telemetry.custom', 'Configure'),
   off: t('suseai.telemetry.off', 'Off'),
   keep: t('suseai.telemetry.keep', 'Keep current settings'),
+  rollout: t('suseai.telemetry.rollout', 'Changing collection settings can restart the router or LiteLLM pods. Verify telemetry after the rollout.'),
   metrics: t('suseai.telemetry.metrics', 'vLLM and LiteLLM metrics'),
   traces: t('suseai.telemetry.traces', 'vLLM router traces'),
   on: t('suseai.telemetry.on', 'Enabled'),
@@ -139,6 +140,9 @@ function status(signal: 'metrics' | 'traces') {
         <span v-if="custom && signal === 'metrics' && choice.result?.metrics === 'confirm'">{{ labels.ack }}</span>
       </label>
     </div>
+    <p v-if="manage && choice.mode !== 'keep'">
+      {{ labels.rollout }}
+    </p>
     <p v-if="choice.mode === 'off'">
       {{ labels.disabled }}
     </p>

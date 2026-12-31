@@ -50,12 +50,33 @@ metadata:
                 "prometheus_metrics_config": [
                   {
                     "group": "inference",
+                    "include_labels": [
+                      "requested_model"
+                    ],
                     "metrics": [
                       "litellm_deployment_total_requests",
                       "litellm_deployment_failure_responses",
                       "litellm_input_tokens_metric",
                       "litellm_output_tokens_metric",
                       "litellm_request_total_latency_metric"
+                    ]
+                  },
+                  {
+                    "group": "requests",
+                    "metrics": [
+                      "litellm_proxy_total_requests_metric"
+                    ],
+                    "include_labels": [
+                      "requested_model",
+                      "status_code"
+                    ]
+                  },
+                  {
+                    "group": "volume",
+                    "metrics": [
+                      "litellm_proxy_failed_requests_metric",
+                      "litellm_total_tokens_metric",
+                      "litellm_spend_metric"
                     ],
                     "include_labels": [
                       "requested_model"
@@ -83,9 +104,10 @@ spec:
     guardrails. All components run on SUSE images.
 
     Optional metrics use two namespace-local ServiceMonitors and a shared
-    scraper. The scraper needs the key entry of the litellm-metrics Secret
+    Agent scraper. The scraper needs the key entry of the litellm-metrics Secret
     in this namespace. Optional router traces require an approved local
     OTLP/gRPC receiver. Both signals default to off. No collector is installed.
+    Changing collection settings can restart the router and LiteLLM pods.
 
     PREREQUISITES — create the following Secrets BEFORE applying this
     Blueprint, in the SAME namespace the Blueprint installs into. Generate
@@ -227,7 +249,7 @@ spec:
                   metricRelabelings:
                     - sourceLabels: [__name__]
                       action: keep
-                      regex: 'litellm_(deployment_(total_requests|failure_responses)(_total)?|(input|output)_tokens_metric(_total)?|request_total_latency_metric(_(bucket|sum|count))?)'
+                      regex: 'litellm_(proxy_(total_requests|failed_requests)_metric(_total)?|(total_tokens|spend)_metric(_total)?|deployment_(total_requests|failure_responses)(_total)?|(input|output)_tokens_metric(_total)?|request_total_latency_metric(_(bucket|sum|count))?)'
             {{- end }}
 
         # ---------------------------------------------------------------------
@@ -250,6 +272,8 @@ spec:
               repository: "containers/vllm-openai"
               tag: "0.34.0-nvidia-3.1"
               imagePullPolicy: "IfNotPresent"
+              podLabels:
+                suse.ai.product: vllm
               # The HuggingFace model id. This exact string is what clients/
               # LiteLLM must reference as the model name. 1B fits a T4 with room
               # for KV cache; an 8B model in fp16 does NOT fit 16GB VRAM.
@@ -312,6 +336,8 @@ spec:
       dependsOn:
         - vllm-stack
       values:
+        podLabels:
+          suse.ai.product: litellm
         image:
           registry: registry.suse.com
           repository: ai/containers/litellm
