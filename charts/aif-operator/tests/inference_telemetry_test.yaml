@@ -1,0 +1,84 @@
+suite: SUSE Inference Endpoint telemetry
+templates:
+  - templates/default-blueprints.yaml
+tests:
+  - it: offers telemetry without enabling collection on a plain install
+    documentSelector:
+      path: metadata.name
+      value: suse-inference-endpoint-1-1-0
+    asserts:
+      - equal:
+          path: metadata.labels["ai-factory.suse.com/source"]
+          value: bundled
+      - equal:
+          path: metadata.labels["ai-factory.suse.com/catalog"]
+          value: suse-default
+      - exists:
+          path: metadata.annotations["ai-factory.suse.com/telemetry"]
+      - lengthEqual:
+          path: spec.components
+          count: 2
+      - equal:
+          path: spec.rollback
+          value: Disabled
+      - equal:
+          path: spec.components[0].chartName
+          value: vllm-stack
+      - equal:
+          path: spec.components[0].chartVersion
+          value: 0.1.14
+      - equal:
+          path: spec.components[0].values.servingEngineSpec.modelSpec[0].tag
+          value: 0.34.0-nvidia-3.1
+      - equal:
+          path: spec.components[0].values.routerSpec.startupProbe.failureThreshold
+          value: 30
+      - equal:
+          path: spec.components[1].chartVersion
+          value: 1.106.4
+      - equal:
+          path: spec.components[1].dependsOn
+          value: [vllm-stack]
+      - equal:
+          path: spec.components[1].values.image.tag
+          value: v1.106.4
+      - equal:
+          path: spec.components[1].values.postgresql.persistence.storageClassName
+          value: ""
+      - notExists:
+          path: spec.components[1].values.postgresql.auth.postgresPassword
+      - equal:
+          path: spec.components[1].values.proxy_config.model_list[0].litellm_params.api_base
+          value: http://vllm-stack-router-service:80/v1
+      - equal:
+          path: spec.components[0].values.servingEngineSpec.modelSpec[0].podLabels["suse.ai.product"]
+          value: vllm
+      - equal:
+          path: spec.components[1].values.podLabels["suse.ai.product"]
+          value: litellm
+      - equal:
+          path: spec.components[0].values.aifTelemetry.metrics
+          value: false
+      - equal:
+          path: spec.components[0].values.routerSpec.otel.endpoint
+          value: ""
+      - equal:
+          path: spec.components[1].values.proxy_config.litellm_settings.callbacks
+          value: [detect_prompt_injection]
+      - equal:
+          path: spec.components[1].values.proxy_config.general_settings.store_prompts_in_spend_logs
+          value: false
+      - equal:
+          path: spec.components[1].values.serviceMonitor.enabled
+          value: false
+
+  - it: keeps the previous version available without the telemetry contract
+    documentSelector:
+      path: metadata.name
+      value: suse-inference-endpoint-1-0-1
+    asserts:
+      - equal:
+          path: spec.version
+          value: 1.0.1
+      - notExists:
+          path: metadata.annotations["ai-factory.suse.com/telemetry"]

@@ -8,6 +8,9 @@ import BlueprintInstallBasicInfoStep from './wizard/BlueprintInstallBasicInfoSte
 import TargetStep                    from './wizard/TargetStep.vue';
 import BlueprintQuestionsStep        from './wizard/BlueprintQuestionsStep.vue';
 import BlueprintCustomizeStep        from './wizard/BlueprintCustomizeStep.vue';
+import BlueprintTelemetry from './wizard/BlueprintTelemetry.vue';
+import { useBlueprintTelemetry } from '../../composables/useBlueprintTelemetry';
+import { supportsTelemetry } from '../../utils/blueprint-telemetry';
 import BlueprintInstallReviewStep    from './wizard/BlueprintInstallReviewStep.vue';
 import InstallProgressModal, { type ClusterInstallProgress } from './wizard/InstallProgressModal.vue';
 import { getBlueprint, blueprintCRName, slugifyBlueprintName } from '../../utils/blueprint-api';
@@ -60,6 +63,11 @@ const deployType   = ref<AIWorkloadDeployStrategy>('FleetBundle');
 const initialComponentValues = ref<ComponentValueOverride[]>([]);
 const componentValues = ref<ComponentValueOverride[]>([]);
 const componentValuesValid = ref(true);
+const telemetrySupported = computed(() => supportsTelemetry(blueprint.value));
+const { choices, available, valid: telemetryValid, check, update, forTarget } = useBlueprintTelemetry(
+  store, telemetrySupported, computed(() => currentStep.value === reviewIndex.value),
+  clusters, namespace, componentValues, props.mode === 'manage',
+);
 // The open shared form's own state (an unparseable YAML draft); the answers
 // themselves are checked from componentValues, which Configuration can also change.
 const sharedEditorValid = ref(true);
@@ -212,7 +220,7 @@ function onCancel() {
 const DNS_LABEL = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]$/;
 
 async function onInstall() {
-  if (!blueprint.value || !componentValuesValid.value || (hasSharedQuestions.value && !sharedQuestionsValid.value)) return;
+  if (!blueprint.value || !telemetryValid.value || !componentValuesValid.value || (hasSharedQuestions.value && !sharedQuestionsValid.value)) return;
 
   if (missingCreds.value.length > 0 && props.mode === 'install') {
     error.value = `Missing credentials for: ${ missingCreds.value.map((c) => CRED_LABELS[c]).join(', ') }. Configure them in Settings before installing.`;
@@ -232,7 +240,7 @@ async function onInstall() {
         targetNamespace: namespace.value,
         targetClusters:  clusters.value,
         deployStrategy:  deployType.value,
-        componentValues: componentValues.value.length ? componentValues.value : undefined,
+        componentValues: forTarget(clusters.value[0]),
       });
       router.push({ name: `c-cluster-${ PRODUCT }-workloads`, params: { cluster } });
     } catch (e: any) {
@@ -257,6 +265,7 @@ async function onInstall() {
   const targets = clusters.value.map((clusterId) => ({
     clusterId,
     crName: crNameForCluster(workloadName.value, clusterId),
+    overrides: forTarget(clusterId),
   }));
 
   try {
@@ -305,7 +314,7 @@ async function onInstall() {
         targetNamespace: namespace.value,
         targetClusters:  [t.clusterId],
         deployStrategy:  deployType.value,
-        componentValues: componentValues.value.length ? componentValues.value : undefined,
+        componentValues: t.overrides,
       },
       { phase: 'Pending', clusterStatuses: [] },
     ),
@@ -428,6 +437,27 @@ function onProgressCancel() { showProgressModal.value = false; }
                 Settings
               </router-link>, then return to install.
             </Banner>
+            <section
+              v-if="telemetrySupported"
+              class="mb-20"
+            >
+              <h3>{{ t('suseai.telemetry.title', 'Observability') }}</h3>
+              <p>
+                {{ available ? t('suseai.telemetry.description', 'Check each destination before installing.')
+                  : t('suseai.telemetry.multi', 'Manage shared telemetry in component values.') }}
+              </p>
+              <BlueprintTelemetry
+                v-for="(choice, id) in choices"
+                :key="id"
+                :name="clusterDisplayName(id)"
+                :choice="choice"
+                :values="componentValues"
+                :manage="props.mode === 'manage'"
+                :disabled="submitting"
+                @check="check(id)"
+                @change="update(id, $event)"
+              />
+            </section>
             <BlueprintInstallReviewStep
               :workload-name="workloadName"
               :namespace="namespace"
@@ -460,7 +490,7 @@ function onProgressCancel() { showProgressModal.value = false; }
         <button
           v-else
           class="btn role-primary"
-          :disabled="submitting || (hasSharedQuestions && !sharedQuestionsValid) || !componentValuesValid || clusters.length === 0 || (missingCreds.length > 0 && props.mode === 'install')"
+          :disabled="submitting || !telemetryValid || (hasSharedQuestions && !sharedQuestionsValid) || !componentValuesValid || clusters.length === 0 || (missingCreds.length > 0 && props.mode === 'install')"
           @click="onInstall"
         >
           <i v-if="submitting" class="icon icon-spinner icon-spin mr-5" />
