@@ -3,7 +3,7 @@ import type { ComponentKustomize } from './blueprint-types';
 
 export type AIWorkloadSourceType = 'App' | 'Blueprint';
 export type AIWorkloadDeployStrategy = 'Helm' | 'FleetBundle' | 'GitOps';
-export type AIWorkloadPhase = 'Pending' | 'Running' | 'Degraded' | 'Failed';
+export type AIWorkloadPhase = 'Pending' | 'Running' | 'Degraded' | 'Failed' | 'Unknown';
 export type AIWorkloadClusterPhase = 'Running' | 'Failed' | 'Pending';
 
 export interface AppSource {
@@ -108,7 +108,7 @@ export interface ResolvedValue {
 export interface AIWorkload {
   apiVersion: string;
   kind:       string;
-  metadata:   { name: string; namespace: string; uid?: string };
+  metadata:   { name: string; namespace: string; uid?: string; generation?: number };
   spec:       AIWorkloadSpec;
   status?:    AIWorkloadStatus;
 }
