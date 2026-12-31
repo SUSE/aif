@@ -27,6 +27,7 @@ spec:
       scheme: https
       interval: {{ .Values.metrics.serviceMonitor.interval }}
       path: /metrics
+      followRedirects: false
       {{- if .Values.metrics.serviceMonitor.existingCredentialsSecret.name }}
       authorization:
         type: Bearer

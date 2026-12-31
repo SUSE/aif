@@ -323,6 +323,43 @@ tests:
       - notExists:
           path: spec.endpoints[0].tlsConfig
 
+  - it: keeps authenticated Agent scrapes on the verified operator endpoint
+    template: templates/metrics/service-monitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.namespace: monitoring
+      metrics.serviceMonitor.labels:
+        observability.suse.com/agent: scrape
+      metrics.serviceMonitor.existingCredentialsSecret.name: operator-scrape
+      metrics.serviceMonitor.tlsConfig.caSecret: operator-trust
+      metrics.serviceMonitor.tlsConfig.serverName: aif-operator-metrics.factory.svc
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.labels["observability.suse.com/agent"]
+          value: scrape
+      - equal:
+          path: metadata.namespace
+          value: monitoring
+      - equal:
+          path: spec.endpoints[0].scheme
+          value: https
+      - equal:
+          path: spec.endpoints[0].followRedirects
+          value: false
+      - equal:
+          path: spec.endpoints[0].authorization.credentials.name
+          value: operator-scrape
+      - equal:
+          path: spec.endpoints[0].tlsConfig.ca.secret.name
+          value: operator-trust
+      - equal:
+          path: spec.endpoints[0].tlsConfig.serverName
+          value: aif-operator-metrics.factory.svc
+      - notExists:
+          path: spec.endpoints[0].bearerTokenFile
+
   - it: an existing credential Secret renders the selector only — nothing minted
     template: templates/metrics/service-monitor.yaml
     set:
