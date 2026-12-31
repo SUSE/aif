@@ -42,6 +42,9 @@ spec:
           {{- with .Values.manager.allowedRegistryHosts }}
             - --allowed-registry-hosts={{ join "," . }}
           {{- end }}
+          {{- with .Values.metrics.factoryID }}
+            - --factory-id={{ . }}
+          {{- end }}
           {{- if .Values.manager.probes.liveness.enabled }}
           livenessProbe:
             {{- omit .Values.manager.probes.liveness "enabled" | toYaml | nindent 12 }}
