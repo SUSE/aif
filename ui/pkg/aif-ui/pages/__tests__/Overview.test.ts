@@ -210,6 +210,31 @@ describe('Overview deployment triage', () => {
     expect(wrapper.get('[data-group="c-west"] .sr-only').text()).toContain('1 No report');
   });
 
+  it('keeps a running Fleet workload distinct from version certification and telemetry health', async() => {
+    const item = endpoint('inference');
+    item.spec.deployStrategy = 'FleetBundle';
+    item.spec.targetClusters = ['c-west'];
+    item.status = {
+      phase: 'Running', observedGeneration: 2,
+      clusterStatuses: [{ clusterId: 'c-west', phase: 'Running' }],
+      componentStatuses: [
+        { clusterId: 'c-west', componentName: 'litellm', phase: 'Running' },
+        { clusterId: 'c-west', componentName: 'vllm', phase: 'Running' },
+      ],
+    };
+    await render([item]);
+    expect(wrapper.text()).toContain('telemetry delivery separately');
+    const summary = wrapper.get('.summary');
+    expect(summary.text()).toContain('Running');
+    if (summary.attributes('aria-expanded') !== 'true') await summary.trigger('click');
+    const detail = wrapper.get('.detail').text();
+    expect(detail).toContain('Requested 1.0.1');
+    expect(detail).toContain('No certified version reported');
+    expect(detail).toContain('Check the release in Fleet');
+    expect(detail).not.toContain('Last certified 1.0.1');
+    expect(detail).toContain('2 of 2 reported placements running');
+  });
+
   it('surfaces Ready=False and a lagging generation without changing the reported phase', async() => {
     const item = endpoint('waiting');
     item.status = {

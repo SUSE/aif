@@ -43,7 +43,7 @@ suseai:
       bundled: SUSE Blueprints (built-in)
       phaseFilter: 'Workload phase {phase}'
       title: Overview
-      subtitle: Deployment status reported by AI Factory. Application health requires runtime checks.
+      subtitle: AI Factory reports deployment status. Check application health and telemetry delivery separately.
       byPhase: Workloads by phase
       rollouts: Blueprint rollouts
       targets: Deployment targets
@@ -75,6 +75,8 @@ suseai:
       deprecated: Deprecated
       missingVersion: Version not found
       certified: Last certified
+      uncertified: No certified version reported
+      checkFleet: Check the release in Fleet for configuration drift.
       placements: '{running} of {total} reported placements running'
       noCells: No component reports
       operation: Latest operation

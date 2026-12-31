@@ -137,7 +137,7 @@ function location(pageType: string) {
       <header class="heading">
         <div>
           <h1>{{ t('suseai.pages.overview.title', 'Overview') }}</h1>
-          <p>{{ t('suseai.pages.overview.subtitle', 'Deployment status reported by AI Factory. Application health requires runtime checks.') }}</p>
+          <p>{{ t('suseai.pages.overview.subtitle', 'AI Factory reports deployment status. Check application health and telemetry delivery separately.') }}</p>
         </div>
         <RcButton
           type="button"

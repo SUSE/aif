@@ -121,7 +121,12 @@ const details = computed(() => {
         {{ t('suseai.pages.overview.requested', 'Requested') }} <strong>{{ source.blueprint.version }}</strong>
         <span v-if="row.blueprint?.spec.deprecated"> ({{ t('suseai.pages.overview.deprecated', 'Deprecated') }})</span>
         <span v-else-if="definitionsAvailable && !row.blueprint"> ({{ t('suseai.pages.overview.missingVersion', 'Version not found') }})</span>
-        · {{ t('suseai.pages.overview.certified', 'Last certified') }} <strong>{{ certified?.version || '—' }}</strong>
+        <template v-if="certified?.version">
+          · {{ t('suseai.pages.overview.certified', 'Last certified') }} <strong>{{ certified.version }}</strong>
+        </template>
+        <template v-else>
+          · {{ t('suseai.pages.overview.uncertified', 'No certified version reported') }}
+        </template>
         <time
           v-if="certified?.certifiedAt"
           :datetime="certified.certifiedAt"
@@ -135,6 +140,9 @@ const details = computed(() => {
       </p>
       <p v-else-if="app">
         {{ t('suseai.pages.overview.app', 'Direct app') }} · {{ app.chartName }} {{ app.chartVersion }} · {{ app.release }}
+      </p>
+      <p v-if="source.blueprint && workload.spec.deployStrategy === 'FleetBundle' && row.phase === 'Running' && !certified?.version">
+        {{ t('suseai.pages.overview.checkFleet', 'Check the release in Fleet for configuration drift.') }}
       </p>
       <p v-if="row.behind">
         {{ t('suseai.pages.overview.behind', 'Waiting for the requested generation') }}
